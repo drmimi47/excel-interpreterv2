@@ -1,0 +1,3847 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Excel Viewer</title>
+<script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+<!-- Editable list of subtotal/grossing labels that must NOT become standalone tables.
+     Loaded as a module; it self-registers window.NEGATION_KEYWORDS / window.isNegatedLabel. -->
+<script type="module" src="/negation-keywords.js"></script>
+<style>
+  :root {
+    --border: #d0d0d0;
+    --header-bg: #f2f2f2;
+    --header-fg: #555555;
+    --grid: #e0e0e0;
+    --accent: #217346;        /* Excel green */
+    --cell-h: 20px;
+    --col-w: 64px;
+    --rowhead-w: 46px;
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    height: 100%;
+    font-family: Calibri, "Segoe UI", Arial, sans-serif;
+    font-size: 13px;
+    color: #1e1e1e;
+    background: #ffffff;
+    overflow: hidden;
+  }
+
+  #file { display: none; }
+
+  /* ---------- Layout ---------- */
+  #app {
+    display: flex;
+    flex-direction: row;
+    height: 100%;
+    width: 100%;
+  }
+
+  /* ---------- Drop / import affordance (scoped to left pane) ---------- */
+  #drop {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    color: #aaaaaa;
+    font-size: 15px;
+    letter-spacing: .02em;
+    cursor: pointer;
+    user-select: none;
+    z-index: 8;
+    background: #fafafa;
+    border-right: 1px solid #e0e0e0;
+  }
+  .drop-icon { opacity: .45; transition: opacity .15s; }
+  #drop .drop-sub { font-size: 11px; color: #bbbbbb; margin-top: 6px; letter-spacing: .02em; }
+  #drop.dragover { background: #f0f7f3; color: var(--accent); }
+  #drop.dragover .drop-icon { opacity: .9; }
+  #drop.dragover .drop-sub { color: #888; }
+  #drop.hidden { display: none; }
+
+  /* Subtle dragover ring on the left pane when a file is already loaded */
+  #left-pane.dragover { outline: 2px dashed var(--accent); outline-offset: -2px; }
+
+  /* "Interpret whole sheet" — the no-highlight path. Floats top-right over the grid,
+     so the user can choose: highlight a block (precise) or interpret everything at once. */
+  #whole-sheet-btn {
+    position: absolute;
+    top: 7px;
+    right: 13px;
+    z-index: 7;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 11px;
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--accent);
+    background: #ffffff;
+    border: 1px solid #b7d3c4;
+    border-radius: 4px;
+    cursor: pointer;
+    box-shadow: 0 1px 3px rgba(0,0,0,.12);
+    transition: background .14s, color .14s, border-color .14s, box-shadow .14s, opacity .14s;
+  }
+  #whole-sheet-btn:hover:not(:disabled) {
+    background: var(--accent);
+    color: #ffffff;
+    border-color: var(--accent);
+    box-shadow: 0 2px 6px rgba(33,115,70,.28);
+  }
+  #whole-sheet-btn:disabled { opacity: .5; cursor: default; }
+  #whole-sheet-btn[hidden] { display: none; }
+
+
+  /* Left pane: the original Excel document (grid + sheet tabs) */
+  #left-pane {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    flex: 0 0 50%;
+    min-width: 140px;
+    height: 100%;
+    overflow: hidden;
+  }
+
+  /* Draggable middle partition */
+  #divider {
+    position: relative;
+    flex: 0 0 6px;
+    background: #e8e8e8;
+    border-left: 1px solid #d8d8d8;
+    border-right: 1px solid #d8d8d8;
+    cursor: col-resize;
+    z-index: 10;
+    user-select: none;
+  }
+  #divider:hover,
+  #divider.dragging { background: var(--accent); }
+
+  /* Submit arrow: sits centered on the partition, marks the Original -> Interpreted
+     transition. Click to send every queued selection through the pipeline in one call. */
+  #submit-btn {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    border: 1px solid #b0c8bb;
+    background: var(--accent);
+    color: #fff;
+    font-size: 17px;
+    line-height: 1;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 11;
+    padding: 0;
+    box-shadow: 0 1px 4px rgba(0,0,0,.15);
+    transition: background .15s, transform .15s, opacity .15s;
+  }
+  #submit-btn:hover:not(:disabled) { background: #1a5c38; transform: translate(-50%, -50%) scale(1.08); }
+  #submit-btn:disabled { background: #e0e0e0; border-color: #d0d0d0; cursor: default; opacity: .85; }
+  #submit-btn.pending { animation: submitPulse 1.6s ease-in-out infinite; }
+  @keyframes submitPulse {
+    0%, 100% { box-shadow: 0 1px 4px rgba(0,0,0,.2), 0 0 0 0 rgba(33,115,70,.4); }
+    50%      { box-shadow: 0 1px 4px rgba(0,0,0,.2), 0 0 0 7px rgba(33,115,70,0); }
+  }
+  /* loading: hide the arrow, spin a ring in its place */
+  #submit-btn.loading .submit-arrow { display: none; }
+  #submit-btn.loading::before {
+    content: '';
+    width: 16px; height: 16px;
+    border-radius: 50%;
+    border: 2px solid rgba(255,255,255,.4);
+    border-top-color: #fff;
+    animation: spin .7s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  /* count of queued selections, riding the top-right of the arrow */
+  #submit-count {
+    position: absolute;
+    top: -6px; right: -7px;
+    min-width: 16px; height: 16px;
+    padding: 0 4px;
+    border-radius: 8px;
+    background: #ffffff;
+    color: var(--accent);
+    border: 1px solid var(--accent);
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 14px;
+    text-align: center;
+  }
+  #submit-count[hidden] { display: none; }
+
+  /* Consolidate arrow: rides divider2, mirrors the submit arrow. Click to build the
+     ONE standardized document in the right-most pane from the interpreted data. */
+  #consolidate-btn {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    border: 1px solid #b0c8bb;
+    background: var(--accent);
+    color: #fff;
+    font-size: 17px;
+    line-height: 1;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 11;
+    padding: 0;
+    box-shadow: 0 1px 4px rgba(0,0,0,.15);
+    transition: background .15s, transform .15s, opacity .15s;
+  }
+  #consolidate-btn:hover:not(:disabled) { background: #1a5c38; transform: translate(-50%, -50%) scale(1.08); }
+  #consolidate-btn:disabled { background: #e0e0e0; border-color: #d0d0d0; cursor: default; opacity: .85; }
+  #consolidate-btn.ready { animation: submitPulse 1.6s ease-in-out infinite; }
+
+  /* Right panes: cleaned / interpreted document */
+  #right-pane-a {
+    flex: 1 1 0;
+    min-width: 140px;
+    height: 100%;
+    background: #ffffff;
+    overflow-y: auto;
+    overflow-x: hidden;  /* curtain: clip content instead of squishing it */
+  }
+  #right-pane-b {
+    /* starts collapsed at its minimum, so divider2 loads at its rightmost position;
+       drag it left to open this blank pane. Pane A keeps flex-grow and fills the rest. */
+    flex: 0 0 140px;
+    min-width: 140px;
+    height: 100%;
+    background: #ffffff;
+    overflow: auto;
+  }
+
+  #divider2 {
+    position: relative;          /* anchors #consolidate-btn so it rides the divider during drags */
+    flex: 0 0 6px;
+    background: #e8e8e8;
+    border-left: 1px solid #d8d8d8;
+    border-right: 1px solid #d8d8d8;
+    cursor: col-resize;
+    z-index: 10;
+    user-select: none;
+  }
+  #divider2:hover,
+  #divider2.dragging { background: var(--accent); }
+
+  /* Right-most pane: the generative visualization canvas (draggable room blocks).
+     Loads as the other half of the standardized region (mirrors pane B's collapsed
+     minimum), so divider3 sits splitting the right section in two on load. */
+  #right-pane-c {
+    flex: 0 0 140px;
+    min-width: 140px;
+    height: 100%;
+    background: #fbfcfb;
+    overflow: auto;
+    position: relative;
+  }
+
+  #divider3 {
+    position: relative;          /* anchors #visualize-btn so it rides the divider during drags */
+    flex: 0 0 6px;
+    background: #e8e8e8;
+    border-left: 1px solid #d8d8d8;
+    border-right: 1px solid #d8d8d8;
+    cursor: col-resize;
+    z-index: 10;
+    user-select: none;
+  }
+  #divider3:hover,
+  #divider3.dragging { background: var(--accent); }
+
+  /* Generative star: rides divider3, mirrors the submit/consolidate arrows. Only live once
+     the standardized doc exists; click to spawn the draggable, color-coded room blocks. */
+  #visualize-btn {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    border: 1px solid #b0c8bb;
+    background: var(--accent);
+    color: #fff;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 11;
+    padding: 0;
+    box-shadow: 0 1px 4px rgba(0,0,0,.15);
+    transition: background .15s, transform .15s, opacity .15s;
+  }
+  #visualize-btn:hover:not(:disabled) { background: #1a5c38; transform: translate(-50%, -50%) scale(1.08); }
+  #visualize-btn:disabled { background: #e0e0e0; border-color: #d0d0d0; cursor: default; opacity: .85; }
+  #visualize-btn:disabled .viz-star { opacity: .55; }
+  #visualize-btn.ready { animation: submitPulse 1.6s ease-in-out infinite; }
+  #visualize-btn .viz-star { display: block; }
+
+  /* ---------- Generate menu (popup off the ✦ button) ---------- */
+  .viz-menu {
+    position: fixed; z-index: 1000;
+    min-width: 232px; max-width: 280px;
+    background: #fff;
+    border: 1px solid #cfd8d2;
+    border-radius: 7px;
+    box-shadow: 0 8px 26px rgba(0,0,0,.20);
+    padding: 6px;
+    font-family: Calibri, "Segoe UI", Arial, sans-serif;
+  }
+  .viz-menu-title {
+    font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em;
+    color: #6b7a72; padding: 5px 9px 7px;
+  }
+  .viz-menu-item {
+    display: flex; align-items: flex-start; gap: 9px;
+    width: 100%; text-align: left;
+    padding: 8px 9px; border: none; border-radius: 5px;
+    background: transparent; cursor: pointer; color: #1d2a22;
+  }
+  .viz-menu-item:hover { background: #eef5f0; }
+  .viz-menu-item b { display: block; font-size: 13px; font-weight: 600; }
+  .viz-menu-item small { display: block; font-size: 11px; color: #6b7a72; margin-top: 1px; }
+  .viz-menu-ico { color: var(--accent); font-size: 14px; line-height: 19px; flex: 0 0 16px; text-align: center; }
+  .viz-dept-list { max-height: 252px; overflow: auto; padding: 2px; }
+  .viz-dept-row {
+    display: flex; align-items: center; gap: 9px;
+    padding: 6px 8px; border-radius: 5px; cursor: pointer; font-size: 13px; color: #1d2a22;
+  }
+  .viz-dept-row:hover { background: #f2f6f3; }
+  .viz-dept-row input { accent-color: var(--accent); width: 15px; height: 15px; cursor: pointer; }
+  .viz-dept-name { flex: 1 1 auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .viz-dept-count {
+    flex: 0 0 auto; font-size: 11px; font-weight: 600; color: #6b7a72;
+    background: #eef2ef; border-radius: 9px; padding: 1px 7px;
+  }
+  .viz-menu-empty { font-size: 12px; color: #999; padding: 10px; }
+  .viz-menu-actions { display: flex; gap: 6px; justify-content: space-between; align-items: center; padding: 7px 5px 3px; }
+  .viz-menu-back {
+    font-size: 12px; color: #46524a; background: transparent; border: none;
+    padding: 5px 6px; border-radius: 4px; cursor: pointer;
+  }
+  .viz-menu-back:hover { background: #eef5f0; }
+  .viz-menu-btn {
+    font-size: 12.5px; font-weight: 600; color: #fff;
+    background: var(--accent); border: 1px solid var(--accent);
+    padding: 6px 16px; border-radius: 5px; cursor: pointer;
+  }
+  .viz-menu-btn:hover { background: #1a5c38; }
+
+  /* ---------- Visualization canvas (pane C) ---------- */
+  .viz-canvas { position: relative; width: 100%; }
+  .viz-head {
+    position: sticky; top: 0; z-index: 5;
+    display: flex; align-items: baseline; gap: 10px;
+    padding: 9px 12px;
+    background: #fbfcfb;
+    border-bottom: 1px solid #e3e7e4;
+  }
+  .viz-title { font-weight: 700; color: var(--accent); font-size: 13px; }
+  .viz-sub   { color: #888; font-size: 11px; }
+
+  /* department color key (the free-form canvas carries no inline group labels) */
+  .viz-legend {
+    position: sticky; top: 37px; z-index: 4;
+    display: flex; flex-wrap: wrap; gap: 4px 12px;
+    padding: 7px 12px;
+    background: #fbfcfb;
+    border-bottom: 1px solid #eef1ef;
+    font-size: 10.5px; color: #5a665e;
+  }
+  .viz-leg { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+  .viz-swatch { width: 11px; height: 11px; border-radius: 2px; display: inline-block; }
+
+  .viz-stage { position: relative; }   /* free-drag surface; children are absolutely placed */
+  #right-pane-c.viz-drop .viz-stage { outline: 2px dashed var(--accent); outline-offset: -4px; }
+
+  /* Flat planning rectangle — square corners, a uniform 1px department-color border over a light
+     fill of the same color. No rounding, no accented left bar (reads like a blocking diagram). */
+  .viz-rect {
+    position: absolute;
+    box-sizing: border-box;
+    height: 38px;
+    border: 1px solid #999;
+    border-radius: 0;
+    padding: 4px 18px 4px 8px;
+    overflow: hidden;
+    cursor: grab;
+    user-select: none;
+    transition: box-shadow .1s;
+  }
+  .viz-rect:hover { box-shadow: 0 0 0 1px rgba(0,0,0,.12); }
+  .viz-rect.dragging { cursor: grabbing; box-shadow: 0 3px 9px rgba(0,0,0,.22); }
+  .viz-rect-name {
+    font-size: 11.5px; font-weight: 600; color: #1d2a22;
+    line-height: 1.1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .viz-rect-meta {
+    font-size: 9.5px; color: #46524a; line-height: 1.2;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  /* per-block remove handle (un-greys its row); shows on hover */
+  .viz-del {
+    position: absolute; top: 2px; right: 2px;
+    width: 14px; height: 14px; padding: 0;
+    border: none; border-radius: 2px;
+    background: transparent; color: #46524a;
+    font-size: 13px; line-height: 12px; cursor: pointer;
+    opacity: 0; transition: opacity .1s, background .1s;
+  }
+  .viz-rect:hover .viz-del { opacity: .75; }
+  .viz-del:hover { opacity: 1; background: rgba(0,0,0,.12); }
+
+  /* gentle alignment guides shown while dragging a block */
+  .viz-guide { position: absolute; z-index: 50; pointer-events: none; background: var(--accent); }
+  .viz-guide-v { top: 0; bottom: 0; width: 1px; }
+  .viz-guide-h { left: 0; right: 0; height: 1px; }
+
+  /* ----- reshape mode: double-click a block to stretch its edges/corners ----- */
+  .viz-rect.viz-resizing { cursor: default; box-shadow: 0 0 0 2px var(--accent); overflow: visible; }
+  .viz-rect.viz-changed { border-style: dashed; }        /* a resize that changed the room area reads as edited */
+  /* edge/corner handles — hidden until the block is in reshape mode */
+  .viz-h { position: absolute; display: none; z-index: 6; background: var(--accent); }
+  .viz-rect.viz-resizing .viz-h { display: block; }
+  .viz-h[data-viz-handle="n"] { top: -3px; left: 8px; right: 8px; height: 6px; cursor: ns-resize; }
+  .viz-h[data-viz-handle="s"] { bottom: -3px; left: 8px; right: 8px; height: 6px; cursor: ns-resize; }
+  .viz-h[data-viz-handle="e"] { right: -3px; top: 8px; bottom: 8px; width: 6px; cursor: ew-resize; }
+  .viz-h[data-viz-handle="w"] { left: -3px; top: 8px; bottom: 8px; width: 6px; cursor: ew-resize; }
+  .viz-h[data-viz-handle="ne"] { top: -4px; right: -4px; width: 9px; height: 9px; cursor: nesw-resize; }
+  .viz-h[data-viz-handle="nw"] { top: -4px; left: -4px; width: 9px; height: 9px; cursor: nwse-resize; }
+  .viz-h[data-viz-handle="se"] { bottom: -4px; right: -4px; width: 9px; height: 9px; cursor: nwse-resize; }
+  .viz-h[data-viz-handle="sw"] { bottom: -4px; left: -4px; width: 9px; height: 9px; cursor: nesw-resize; }
+  /* lock-area toggle — only shown in reshape mode, next to the × */
+  .viz-lock {
+    position: absolute; top: 1px; right: 17px;
+    width: 15px; height: 15px; padding: 0;
+    border: none; border-radius: 2px; background: transparent;
+    font-size: 11px; line-height: 14px; cursor: pointer; display: none;
+  }
+  .viz-rect.viz-resizing .viz-lock { display: block; }
+  .viz-rect.area-locked .viz-lock { background: rgba(33,115,70,.16); }
+
+  /* standardized-sheet rows: greyed once placed as a block; grab cursor when draggable into pane C */
+  table.cons-table tbody tr.cons-row-placed { opacity: .42; }
+  table.cons-table tbody tr.cons-row-placed td { color: #8a8a8a; }
+  table.cons-table tbody tr.cons-row-draggable { cursor: grab; }
+  /* Cross-pane flags shown in BOTH right panes (standardized doc + interpreter):
+       GREEN = a row whose area was changed by resizing its program block (persistent data change)
+       BLUE  = the block currently being selected / dragged / edited (transient active marker)
+     Green is a row fill; blue is a left bar + ring, so an active+changed row shows both. Both keep
+     the row fully visible even though a placed row is otherwise greyed. */
+  table.cons-table tbody tr.cons-row-changed,
+  table.cons-table tbody tr.cons-row-active { opacity: 1; }
+  table.cons-table tbody tr.cons-row-changed td { background-color: #d6efd9 !important; color: #14401b !important; }
+  table.cons-table tbody tr.cons-row-active td { box-shadow: inset 0 0 0 0 transparent; }
+  table.cons-table tbody tr.cons-row-active td:first-child { box-shadow: inset 3px 0 0 0 #2f6db5; }
+  table.cons-table tbody tr.cons-row-active { outline: 1px solid #2f6db5; outline-offset: -1px; }
+  table.rp-table tbody tr.rp-row-changed td { background-color: #e3f6e6 !important; }
+  table.rp-table tbody tr.rp-row-active td:first-child { box-shadow: inset 3px 0 0 0 #2f6db5; }
+  table.rp-table tbody tr.rp-row-active { outline: 1px solid #2f6db5; outline-offset: -1px; }
+
+  #grid-wrap {
+    flex: 1 1 auto;
+    overflow: auto;
+    position: relative;
+  }
+
+  table.sheet {
+    border-collapse: separate;
+    border-spacing: 0;
+    table-layout: fixed;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  table.sheet tbody td { cursor: cell; }
+
+  /* ---------- Cell selection ---------- */
+  table.sheet td.sel { background: #cce8ff; }                 /* selected range fill */
+  /* the active/anchor cell stays default cell color, like Excel */
+
+  /* brief glow when a shift-drag merges into the live boundary ("united context").
+     Animates background only — the accent boundary is an inline box-shadow set by
+     applySelection, so we must not fight it here. Settles to the .sel fill. */
+  table.sheet td.unite { animation: uniteGlow .6s ease-out; }
+  @keyframes uniteGlow {
+    0%   { background-color: #a8d8ff; }
+    55%  { background-color: #b8e0ff; }
+    100% { background-color: #cce8ff; }
+  }
+
+  /* headers spanning the current selection get tinted */
+  table.sheet thead th.hh,
+  table.sheet th.rowhead.hh {
+    background: #daeaf5;
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  table.sheet th, table.sheet td {
+    border-right: 1px solid var(--grid);
+    border-bottom: 1px solid var(--grid);
+    height: var(--cell-h);
+    padding: 0 4px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: clip;
+    vertical-align: middle;
+    background: var(--cell-fill, #ffffff);
+  }
+
+  /* Column header row (A, B, C ...) */
+  table.sheet thead th {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    background: var(--header-bg);
+    color: var(--header-fg);
+    font-weight: normal;
+    text-align: center;
+    border-bottom: 1px solid var(--border);
+    border-right: 1px solid var(--border);
+  }
+
+  /* Row number column (1, 2, 3 ...) */
+  table.sheet th.rowhead {
+    position: sticky;
+    left: 0;
+    z-index: 2;
+    width: var(--rowhead-w);
+    min-width: var(--rowhead-w);
+    background: var(--header-bg);
+    color: var(--header-fg);
+    text-align: center;
+    border-right: 1px solid var(--border);
+  }
+
+  /* Corner box (top-left) */
+  table.sheet thead th.corner {
+    left: 0;
+    z-index: 4;
+    width: var(--rowhead-w);
+    min-width: var(--rowhead-w);
+  }
+
+  td.num { text-align: right; }
+  td.bool { text-align: center; }
+
+  /* ---------- Sheet tabs ---------- */
+  #tab-bar {
+    flex: 0 0 auto;
+    display: none;
+    flex-direction: row;
+    align-items: stretch;
+    height: 36px;
+    background: var(--header-bg);
+    border-top: 1px solid var(--border);
+  }
+  #tab-bar.visible { display: flex; }
+
+  .tab-nav {
+    flex: 0 0 26px;
+    border: none;
+    border-right: 1px solid var(--border);
+    background: var(--header-bg);
+    color: var(--header-fg);
+    font-size: 15px;
+    line-height: 1;
+    cursor: pointer;
+    padding: 0;
+    user-select: none;
+  }
+  .tab-nav:last-of-type { border-right: 1px solid var(--border); }
+  .tab-nav:hover:not(:disabled) { background: #e0e0e0; color: #1a1a1a; }
+  .tab-nav:disabled { color: #c0c0c0; cursor: default; }
+
+  #tabs {
+    flex: 1 1 auto;
+    display: flex;
+    align-items: flex-end;
+    gap: 3px;
+    padding: 4px 8px 0;
+    overflow-x: scroll;
+    overflow-y: hidden;
+    scrollbar-width: none;       /* Firefox */
+  }
+  #tabs::-webkit-scrollbar { display: none; } /* Chrome / Safari / Edge */
+  .tab {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 16px;
+    font-size: 12px;
+    line-height: 1;
+    color: var(--header-fg);
+    background: #e8e8e8;
+    border: 1px solid var(--border);
+    border-bottom: none;
+    border-radius: 4px 4px 0 0;
+    cursor: pointer;
+    white-space: nowrap;
+    user-select: none;
+    flex-shrink: 0;
+  }
+  .tab:hover { background: #e0e0e0; color: #1a1a1a; }
+  /* count of queued selections living on this sheet */
+  .tab-count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 15px; height: 15px;
+    padding: 0 4px;
+    border-radius: 8px;
+    background: #5b9bd5;
+    color: #fff;
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 1;
+  }
+  .tab-count[hidden] { display: none; }
+  .tab.active {
+    background: #ffffff;
+    color: var(--accent);
+    font-weight: 600;
+    border-color: #aaaaaa;
+    border-bottom: 2px solid #ffffff;
+    margin-bottom: -2px;
+  }
+
+  /* ---------- Right pane: interpreted output ---------- */
+  .rp-empty, .rp-status {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 100%;
+    padding: 24px;
+    color: #bbbbbb;
+    font-size: 14px;
+    text-align: center;
+    white-space: pre-line;
+  }
+  .rp-status.error { color: #c62828; }
+
+  /* footnote under a block listing subtotal/grossing sections that were skipped */
+  .rp-suppressed {
+    margin: 6px 2px 2px;
+    padding: 6px 10px;
+    border-left: 3px solid var(--border);
+    background: #fafafa;
+    color: #999999;
+    font-size: 12px;
+    line-height: 1.4;
+  }
+
+  /* ---------- Interpretation progress bar ---------- */
+  .rp-progress {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 11px;
+    height: 100%;
+    padding: 24px;
+    color: #888888;
+  }
+  .rp-progress-label { font-size: 14px; letter-spacing: .01em; }
+  .rp-progress-count { font-weight: 600; color: var(--accent); font-variant-numeric: tabular-nums; }
+  .rp-progress-track {
+    position: relative;
+    width: min(360px, 72%);
+    height: 8px;
+    background: #e0e0e0;
+    border-radius: 5px;
+    overflow: hidden;
+  }
+  .rp-progress-fill {
+    height: 100%;
+    width: 0%;
+    background: var(--accent);
+    border-radius: 5px;
+    transition: width .25s ease;
+  }
+  /* before the first token arrives there's nothing real to measure yet, so sweep an
+     indeterminate stripe; the moment a progress line lands we drop .waiting and the
+     bar becomes a true determinate fill. */
+  .rp-progress-fill.waiting {
+    width: 38% !important;
+    background: linear-gradient(90deg, transparent, var(--accent), transparent);
+    animation: progWait 1.3s linear infinite;
+  }
+  /* Start at translateX(0%) so the gradient is on-screen from the very first frame;
+     fade opacity in/out at the loop boundaries so the instant jump from 300% back
+     to 0% at each cycle is invisible. */
+  @keyframes progWait {
+    0%   { transform: translateX(0%);   opacity: 0; }
+    8%   { opacity: 1; }
+    92%  { opacity: 1; }
+    100% { transform: translateX(300%); opacity: 0; }
+  }
+  .rp-progress-pct { font-size: 12px; color: #aaaaaa; font-variant-numeric: tabular-nums; }
+
+  .rp-inner { padding: 10px 12px 24px; }
+
+  /* Sheet-name divider — separates blocks from different Excel tabs */
+  .rp-sheet-divider {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px;
+    margin: 0 0 8px;
+    background: #f5f5f5;
+    color: #333333;
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: .01em;
+  }
+  .rp-sheet-divider + .rp-sheet-group { margin-top: 0; }
+  /* grip: drag to reorder a whole sheet section (divider + its tables) */
+  .rp-sheet-divider .rp-sheet-drag {
+    flex-shrink: 0;
+    cursor: grab;
+    font-size: 15px;
+    line-height: 1;
+    color: rgba(0,0,0,.4);
+    user-select: none;
+  }
+  .rp-sheet-divider .rp-sheet-drag:hover { color: #000; }
+  .rp-sheet-divider .rp-sheet-drag:active { cursor: grabbing; }
+  .rp-sheet-section.dragging { opacity: .55; }
+  .rp-sheet-divider .sheet-icon { font-size: 11px; opacity: .65; flex-shrink: 0; }
+  .rp-sheet-divider .sheet-name { flex: 1 1 auto; }
+  .rp-sheet-divider .sheet-chevron {
+    font-size: 10px;
+    opacity: 0.6;
+    transition: transform 0.15s;
+    flex-shrink: 0;
+    cursor: pointer;
+    user-select: none;
+  }
+  .rp-sheet-divider .sheet-chevron:hover { opacity: 1; }
+  .rp-sheet-section.collapsed .sheet-chevron { transform: rotate(-90deg); }
+  /* sheet group: collapses all its blocks together */
+  .rp-sheet-group { margin-bottom: 6px; }
+  .rp-sheet-group.collapsed .rp-block { display: none; }
+
+  /* one section per queued selection */
+  .rp-block { margin-bottom: 14px; }
+  .rp-block-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 6px;
+    padding-bottom: 4px;
+    border-bottom: 1px solid var(--border);
+  }
+  .rp-block-num {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 18px; height: 18px;
+    padding: 0 4px;
+    border-radius: 9px;
+    background: #5b9bd5;
+    color: #fff;
+    font-size: 11px;
+    font-weight: 700;
+  }
+  .rp-block-range { font-weight: 600; color: #888; font-size: 12px; }
+
+  /* Confidence is shown as a cell tint, not a number: default = confident,
+     yellow = uncertain, red = least confident OR a missing value. Any empty cell —
+     including one holding only a dash placeholder — is filled red (conf-missing), so
+     a gap never reads as white. The numeric score is parked on data-conf for devs. */
+  .rp-table td.conf-warn, .rp-table th.conf-warn { background: #fff8e1; }
+  .rp-table td.conf-bad,  .rp-table th.conf-bad  { background: #fce8e6; }
+  .rp-table td.conf-missing { background: #fce8e6; }
+
+
+
+  .grp { margin-bottom: 10px; }
+  .grp-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    background: #f0f0f0;
+    color: var(--accent);
+    font-weight: 600;
+    font-size: 13px;
+    padding: 4px 9px;
+    border-radius: 4px 4px 0 0;
+    cursor: pointer;
+    user-select: none;
+  }
+  .grp-head:hover { background: #e8e8e8; }
+  .grp-chevron {
+    margin-left: auto;
+    font-size: 10px;
+    opacity: 0.6;
+    transition: transform 0.15s;
+    flex-shrink: 0;
+  }
+  .grp.collapsed .grp-chevron { transform: rotate(-90deg); }
+  .grp.collapsed .rp-table { display: none; }
+  .grp.collapsed .grp-head { border-radius: 4px; }
+  .grp-collapse-all {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--accent);
+    background: none;
+    border: 1px solid #d0d0d0;
+    border-radius: 3px;
+    padding: 2px 8px;
+    cursor: pointer;
+    margin-left: auto;
+  }
+  .grp-collapse-all:hover { background: #e8e8e8; }
+  .grp-kind {
+    font-weight: 400;
+    font-size: 11px;
+    color: #aaaaaa;
+    text-transform: uppercase;
+    letter-spacing: .04em;
+  }
+  .grp-inferred {
+    font-size: 10px;
+    font-weight: 600;
+    color: #7d5c00;
+    background: #fff8e1;
+    border: 1px solid #f0c040;
+    border-radius: 3px;
+    padding: 1px 5px;
+    text-transform: uppercase;
+  }
+
+  table.rp-table {
+    border-collapse: collapse;
+    min-width: 100%;   /* expands to fill pane when wider, clips (not squishes) when narrower */
+    background: #ffffff;
+    font-size: 12px;
+  }
+  table.rp-table th, table.rp-table td {
+    border: 1px solid var(--grid);
+    padding: 2px 7px;
+    line-height: 1.35;
+    text-align: left;
+    vertical-align: top;
+  }
+  table.rp-table thead th {
+    background: var(--header-bg);
+    color: #555555;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  /* subtle zebra for scannability; per-cell confidence tints paint over the row stripe */
+  table.rp-table tbody tr:nth-child(even) { background: #f8faf9; }
+  .rp-raw { display: block; font-size: 10px; color: #aaaaaa; }
+  td.rp-emptyrow { color: #aaaaaa; font-style: italic; text-align: center; }
+
+  /* automatic per-column rollups (subtotals + blank/filled counts) */
+  tr.agg-row td {
+    background: #f5f5f5;
+    border-top: 2px solid #e0e0e0;
+    vertical-align: top;
+  }
+  td.agg-label, td.agg-count {
+    font-weight: 600;
+    color: var(--accent);
+    white-space: nowrap;
+  }
+  .agg-main { display: block; font-weight: 600; color: #1a1a1a; }
+
+  /* ---------- Interpreter-panel editing ---------- */
+  /* cell values, column titles and group labels are edited in place (double-click) */
+  .cell-val { cursor: text; }
+  .th-label { display: inline-block; cursor: text; padding-right: 13px; /* room for the × */ }
+  .grp-label[data-edit] { cursor: text; }
+  [data-edit].editing {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+    background: #f0fff5 !important;
+    color: #000;
+    white-space: normal;
+    min-width: 8px;
+  }
+  /* a user-edited value reads as authoritative (no confidence tint) */
+  .rp-table td.cell-edited { color: #1a1a1a; }
+  /* empty cells in user-added rows/columns stay neutral, not the red "missing" tint */
+  .rp-table td.rp-empty-cell { background: #ffffff; }
+
+  /* add-column button on the block header */
+  .rp-addcol-btn {
+    margin-left: auto;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--accent);
+    background: none;
+    border: 1px solid #d0d0d0;
+    border-radius: 3px;
+    padding: 1px 8px;
+    cursor: pointer;
+    line-height: 1.5;
+    white-space: nowrap;
+  }
+  .rp-addcol-btn:hover { background: #f5f5f5; color: #1a5c38; border-color: #aaaaaa; }
+
+  /* add-row bar under each group table */
+  .rp-addrow {
+    font-size: 11px;
+    color: #aaaaaa;
+    padding: 3px 8px;
+    border: 1px dashed #d0d0d0;
+    border-top: none;
+    border-radius: 0 0 4px 4px;
+    cursor: pointer;
+    user-select: none;
+    text-align: center;
+  }
+  .rp-addrow:hover { background: #fafafa; color: var(--accent); border-color: #999999; }
+  .grp.collapsed .rp-addrow { display: none; }
+
+  /* trailing control column holds the per-row delete handle */
+  .rp-table th.rp-ctrl, .rp-table td.rp-ctrl {
+    width: 24px; min-width: 24px;
+    padding: 0 2px;
+    text-align: center;
+  }
+  .rp-del-row, .rp-del-col {
+    border: none;
+    background: none;
+    color: #cccccc;
+    cursor: pointer;
+    border-radius: 3px;
+    opacity: 0;
+    transition: opacity .12s, background .12s, color .12s;
+    padding: 0;
+  }
+  .rp-del-row { width: 16px; height: 16px; line-height: 14px; font-size: 13px; }
+  .rp-table tbody tr:hover .rp-del-row { opacity: 1; }
+  /* column delete sits in the top-right corner of each header cell */
+  .rp-table thead th { position: relative; }
+  .rp-del-col {
+    position: absolute;
+    top: 1px; right: 1px;
+    width: 14px; height: 14px;
+    line-height: 12px;
+    font-size: 12px;
+  }
+  .rp-table thead th:hover .rp-del-col { opacity: 1; }
+  .rp-del-row:hover, .rp-del-col:hover { background: #fce8e6; color: #c62828; }
+
+  /* numbered tag on the top-left cell of each queued selection, so a block on the
+     left lines up with its section on the right */
+  table.sheet td.has-badge { position: relative; }
+  .region-badge {
+    position: absolute;
+    top: 0; left: 0;
+    background: #5b9bd5;
+    color: #fff;
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 1;
+    padding: 1px 4px;
+    border-radius: 0 0 4px 0;
+    z-index: 6;
+    pointer-events: none;
+  }
+
+  /* crosshair: source row/column lit blue while hovering the interpreted table
+     (cool blue stands apart from the green selection tint) */
+  table.sheet td.xrow,
+  table.sheet td.xcol { background: #e8f4fd !important; }
+  table.sheet td.xcell { background: #cce8ff !important; }
+  table.sheet th.rowhead.xhair,
+  table.sheet thead th.xhair {
+    background: #daeaf5 !important;
+    color: #2a6fa8;
+    font-weight: 600;
+  }
+
+  /* ---------- Right-most pane: ONE standardized program document ---------- */
+  /* Built from the interpreted data (never the original sheet). Flat, fixed schema,
+     export-ready for Revit/Rhino. Two-way bound to the interpreter panel. */
+  .cons-wrap { padding: 0; }
+  .cons-head {
+    position: sticky;
+    top: 0;
+    z-index: 4;
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    padding: 8px 10px;
+    background: #f5f5f5;
+    border-bottom: 1px solid var(--border);
+  }
+  .cons-title { font-size: 13px; font-weight: 700; color: var(--accent); }
+  .cons-sub { font-size: 11px; color: #999; flex: 1 1 auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cons-export {
+    flex: 0 0 auto;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--accent);
+    background: #fff;
+    border: 1px solid #c2d8cc;
+    border-radius: 3px;
+    padding: 2px 8px;
+    cursor: pointer;
+  }
+  .cons-export:hover { background: var(--accent); color: #fff; border-color: var(--accent); }
+
+  table.cons-table {
+    border-collapse: collapse;
+    width: 100%;
+    background: #fff;
+    font-size: 12px;
+  }
+  table.cons-table th, table.cons-table td {
+    border: 1px solid var(--grid);
+    padding: 3px 8px;
+    text-align: left;
+    line-height: 1.3;
+    white-space: nowrap;
+  }
+  table.cons-table thead th {
+    position: sticky;
+    top: 35px;            /* sits just under the sticky .cons-head toolbar */
+    z-index: 3;
+    background: var(--header-bg);
+    color: #555;
+    font-weight: 700;
+    border-bottom: 1px solid var(--border);
+  }
+  table.cons-table td.cons-num, table.cons-table th.cons-num { text-align: right; font-variant-numeric: tabular-nums; }
+  td.cons-id { color: #888; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  td.cons-dept { font-weight: 600; color: var(--accent); }   /* repeated on every row */
+  td.cons-derived { color: #555; }                           /* calculated total, read-only */
+  td.cons-cell-blank { background: #fff8e1; }                /* a standardized field with no value yet */
+  .cons-edit { cursor: text; display: inline-block; min-width: 6px; }
+  td.cons-qty-one { text-align: right; color: #888; }        /* "k of N" instance designation, read-only */
+  table.cons-table [data-edit].editing {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+    background: #f0fff5 !important;
+    color: #000;
+    white-space: normal;
+  }
+  tr.cons-foot td {
+    background: #f0f0f0;
+    border-top: 2px solid #d0d0d0;
+    font-weight: 700;
+    color: #1a1a1a;
+  }
+  /* subtle zebra so the eye can scan rows; cell-level tints (e.g. cons-cell-blank)
+     still paint over the row stripe, so meaning is never lost */
+  table.cons-table tbody tr:nth-child(even) { background: #f6f9f7; }
+
+  /* ---- Light scrollbars ---- */
+  /* Firefox */
+  * { scrollbar-color: #c0c0c0 #f5f5f5; scrollbar-width: thin; }
+  /* The tab bar hides its scrollbar entirely — keep that override */
+  #tabs { scrollbar-width: none; }
+
+  /* Chrome / Edge / Safari */
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-track { background: #f5f5f5; }
+  ::-webkit-scrollbar-thumb { background: #c0c0c0; border-radius: 4px; border: 2px solid #f5f5f5; }
+  ::-webkit-scrollbar-thumb:hover { background: #a0a0a0; }
+  ::-webkit-scrollbar-corner { background: #f5f5f5; }
+  /* Tab bar stays hidden */
+  #tabs::-webkit-scrollbar { display: none; }
+</style>
+</head>
+<body>
+<input id="file" type="file" accept=".xlsx,.xls,.xlsm,.xlsb,.csv,.ods" />
+
+<div id="app">
+  <div id="left-pane">
+    <div id="drop">
+      <svg class="drop-icon" width="52" height="62" viewBox="0 0 52 62" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <!-- document body -->
+        <path d="M6 2 L34 2 L50 18 L50 60 L6 60 Z" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round"/>
+        <!-- folded corner -->
+        <path d="M34 2 L34 18 L50 18" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round"/>
+        <!-- down arrow -->
+        <line x1="28" y1="28" x2="28" y2="46" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/>
+        <polyline points="20,40 28,48 36,40" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+      </svg>
+      <span class="drop-sub">click or drag a .xlsx file</span>
+    </div>
+    <button id="whole-sheet-btn" type="button" hidden
+            title="Interpret the entire sheet at once — no highlighting needed">
+      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+        <rect x="1.5" y="1.5" width="13" height="13" rx="1.5" stroke="currentColor" stroke-width="1.6"/>
+        <line x1="1.5" y1="6" x2="14.5" y2="6" stroke="currentColor" stroke-width="1.4"/>
+        <line x1="6" y1="6" x2="6" y2="14.5" stroke="currentColor" stroke-width="1.4"/>
+      </svg>
+      <span>Interpret whole sheet</span>
+    </button>
+    <div id="grid-wrap"></div>
+    <div id="tab-bar">
+      <button class="tab-nav" id="tab-prev" title="Scroll tabs left">&#8249;</button>
+      <button class="tab-nav" id="tab-next" title="Scroll tabs right">&#8250;</button>
+      <div id="tabs"></div>
+    </div>
+  </div>
+  <div id="divider">
+    <button id="submit-btn" type="button" title="Interpret highlighted selections" disabled>
+      <span class="submit-arrow">&#8594;</span>
+      <span id="submit-count" hidden>0</span>
+    </button>
+  </div>
+  <div id="right-pane-a"></div>
+  <div id="divider2">
+    <button id="consolidate-btn" type="button"
+            title="Build one standardized Excel document from your interpreted data" disabled>
+      <span class="cons-arrow">&#8594;</span>
+    </button>
+  </div>
+  <div id="right-pane-b"></div>
+  <div id="divider3">
+    <button id="visualize-btn" type="button"
+            title="Visualize the standardized program as draggable room blocks" disabled>
+      <svg class="viz-star" width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+        <path d="M12 2 L13.7 9 L21 12 L13.7 15 L12 22 L10.3 15 L3 12 L10.3 9 Z"/>
+        <path d="M19 3 L19.6 5.4 L22 6 L19.6 6.6 L19 9 L18.4 6.6 L16 6 L18.4 5.4 Z" opacity=".85"/>
+      </svg>
+    </button>
+  </div>
+  <div id="right-pane-c"></div>
+</div>
+
+<script>
+(function () {
+  const dropEl = document.getElementById('drop');
+  const fileEl = document.getElementById('file');
+  const appEl  = document.getElementById('app');
+  const leftEl   = document.getElementById('left-pane');
+  const divEl    = document.getElementById('divider');
+  const div2El   = document.getElementById('divider2');
+  const div3El   = document.getElementById('divider3');
+  const wrapEl    = document.getElementById('grid-wrap');
+  const tabBarEl  = document.getElementById('tab-bar');
+  const tabsEl    = document.getElementById('tabs');
+  const tabPrevEl = document.getElementById('tab-prev');
+  const tabNextEl = document.getElementById('tab-next');
+  const rightEl  = document.getElementById('right-pane-a');
+  const rightBEl = document.getElementById('right-pane-b');
+  const rightCEl = document.getElementById('right-pane-c');
+  const submitBtn   = document.getElementById('submit-btn');
+  const submitCount = document.getElementById('submit-count');
+  const wholeSheetBtn = document.getElementById('whole-sheet-btn');
+  const consolidateBtn = document.getElementById('consolidate-btn');
+  const visualizeBtn = document.getElementById('visualize-btn');
+
+  let workbook = null;
+  let currentWs = null;   // the worksheet currently rendered on the left
+  let currentSheetName = null; // its name (queued blocks remember which sheet they came from)
+
+  const LOW_CONF = 0.75;  // at/above this a cell stays default-colored (mirrors v1's REVIEW_THRESHOLD)
+  const MID_CONF = 0.5;   // [MID_CONF, LOW_CONF) tints yellow; below MID_CONF tints red
+
+  // interpretation progress-bar state. The proxy streams one `progress` line per token
+  // delta; we fill to each completed-block checkpoint and ease smoothly between them
+  // using real streamed byte counts. PROG_SCALE (chars) sets how fast the within-block
+  // ease approaches the next boundary — never reaching it until that block truly closes.
+  const PROG_SCALE = 1200;
+  let progTotal = 0, progCompleted = 0, progBytesAtBlock = 0, progFrac = 0;
+
+  // ---- interpreted-panel editing state ----
+  // The interpreted models stay in memory so the user can edit them in place
+  // (add/delete rows & columns, change values/titles) and have aggregates recompute.
+  let currentResults = null;   // the array last passed to renderInterpretation
+  let consolidatedActive = false;  // the standardized doc (pane B) is live (kept in sync with edits)
+  let visualizeActive = false;     // the room blocks (pane C) have been spawned from the standardized doc
+  const vizPlaced = new Map();     // row key -> {x, y, w, h, locked?}: placed rows + position/shape
+  let vizActiveKey = null;         // the block being selected/dragged/edited — its row flags BLUE in panes A & B
+  const vizAreaChanged = new Set();// source rooms "uid|grp|rid" whose area was changed via a block resize — GREEN
+  const vizSrc = key => { const p = String(key).split('|'); return p[0] + '|' + p[1] + '|' + p[2]; };
+  let blockUidSeq = 0;         // stable per-block id, used for targeted re-render
+  let synthSeq = 0;            // unique ids for user-added rows / columns
+  let editing = null;          // { el, kind, orig } while a cell/title/label is open
+
+  // selection state
+  let cellEls = [];      // [{el, r, c, rs, cs}]
+  let colHeads = {};     // c -> <th>
+  let rowHeads = {};     // r -> <th>
+  let colEls = {};       // c -> <col>  (drives column width)
+  // Live selection is a possibly-irregular boundary built from a union of rectangles.
+  // rects[] are pieces already banked into THIS uncommitted selection; `drag` is the
+  // rectangle currently under the pointer (banked into rects on mouseup). A plain drag
+  // starts a fresh single-rect selection; shift-drag adds a piece and, when it touches
+  // or overlaps the existing union, the two read as one boundary (with a glow).
+  //   sel = { rects:[{minR,maxR,minC,maxC}], drag:{aR,aC,fR,fC}|null,
+  //           anchor:{r,c}|null, additive:bool, united:bool }
+  let sel = null;
+  let selecting = false;
+  let uniteTimer = null;     // pending removal of the .unite glow class
+  // queued selections awaiting one combined interpretation call. Persists across
+  // sheet tabs, so a batch can span the whole workbook.
+  // [{ sheet, label, minR, maxR, minC, maxC, block }] — block is the Stage-A payload.
+  let pendingBlocks = [];
+  let paintedBorderCells = new Set(); // cells we drew a dashed region border on (to restore cleanly)
+  let interpretBusy = false;    // a combined interpretation call is in flight
+  let prevSelCells = new Set(); // cells currently holding selection styling
+  let selRafId = null;          // pending rAF for applySelection
+
+  // crosshair: row/col on the left highlighted while hovering the interpreted table
+  let crossR = null, crossC = null;
+
+  // resize state
+  let hoverHandle = null;  // {type:'col', c} | {type:'row', tr} under the pointer edge
+  let hoverEl = null;      // element whose inline cursor we set
+  let resize = null;       // active resize drag
+  const EDGE = 5;          // px from a header border that counts as a resize grip
+
+  // ----- import wiring (left pane only — right panes are inert to file drops) -----
+  dropEl.addEventListener('click', () => fileEl.click());
+  fileEl.addEventListener('change', e => {
+    if (e.target.files && e.target.files[0]) loadFile(e.target.files[0]);
+  });
+
+  leftEl.addEventListener('dragenter', e => {
+    if (!e.dataTransfer.types.includes('Files')) return;
+    e.preventDefault();
+    dropEl.classList.add('dragover');
+    leftEl.classList.add('dragover');
+  });
+  leftEl.addEventListener('dragover', e => {
+    if (!e.dataTransfer.types.includes('Files')) return;
+    e.preventDefault();
+    dropEl.classList.add('dragover');
+    leftEl.classList.add('dragover');
+  });
+  leftEl.addEventListener('dragleave', e => {
+    if (leftEl.contains(e.relatedTarget)) return;
+    dropEl.classList.remove('dragover');
+    leftEl.classList.remove('dragover');
+  });
+  leftEl.addEventListener('drop', e => {
+    e.preventDefault();
+    dropEl.classList.remove('dragover');
+    leftEl.classList.remove('dragover');
+    if (e.dataTransfer.files && e.dataTransfer.files[0]) loadFile(e.dataTransfer.files[0]);
+  });
+
+  // ----- split-screen partition drag -----
+  // Pane A is the only flex-grow pane; the left pane and panes B/C carry fixed bases. Divider1
+  // and divider2 each resize one fixed pane and let A absorb the slack (its content curtains via
+  // a min-width floor). Divider3 instead trades between its two neighbours B and C (A is already
+  // pinnable to its minimum, which would leave divider3 stuck), so it is always freely moveable.
+  // Every divider keeps a stable far-side anchor mid-drag and every pane keeps MIN_PANE.
+  const MIN_PANE = 140;
+  let dividing = false, dividing2 = false, dividing3 = false;
+
+  function startDivide(which, el) {
+    return e => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      if (which === 1) dividing = true;
+      else if (which === 2) dividing2 = true;
+      else dividing3 = true;
+      maximizedPanel = null;
+      leftEl.style.transition = rightBEl.style.transition = rightCEl.style.transition = '';
+      el.classList.add('dragging');
+      document.body.style.cursor = 'col-resize';
+    };
+  }
+  divEl.addEventListener('mousedown',  startDivide(1, divEl));
+  div2El.addEventListener('mousedown', startDivide(2, div2El));
+  div3El.addEventListener('mousedown', startDivide(3, div3El));
+
+  window.addEventListener('mousemove', e => {
+    if (dividing) {
+      const rect = appEl.getBoundingClientRect();
+      const max = rect.width - divEl.offsetWidth - MIN_PANE
+        - div2El.offsetWidth - rightBEl.offsetWidth - div3El.offsetWidth - rightCEl.offsetWidth;
+      let left = e.clientX - rect.left;
+      left = Math.max(MIN_PANE, Math.min(max, left));
+      leftEl.style.flexBasis = left + 'px';
+    }
+    if (dividing2) {
+      // pane B sits between divider2 and divider3; divider3/pane C stay put while A absorbs.
+      const bRight = div3El.getBoundingClientRect().left;      // pane B's right edge (stable)
+      const paneALeft = rightEl.getBoundingClientRect().left;  // pane A's left edge (stable)
+      const max = bRight - paneALeft - MIN_PANE - div2El.offsetWidth;
+      let bWidth = bRight - e.clientX;
+      bWidth = Math.max(MIN_PANE, Math.min(max, bWidth));
+      rightBEl.style.flex = '0 0 ' + bWidth + 'px';
+    }
+    if (dividing3) {
+      // divider3 splits panes B and C (its two neighbours): pane C grows by shrinking pane B,
+      // so it stays freely moveable even when pane A is pinned at its minimum. The B+C region
+      // (from divider2's right edge to the app's right) is constant, so pane A and the left pane
+      // never move. Both B and C keep MIN_PANE — pane C slides over the shrinking standardized doc.
+      const appRight = appEl.getBoundingClientRect().right;
+      const regionLeft = div2El.getBoundingClientRect().right;     // pane B's left edge (stable)
+      const regionWidth = appRight - regionLeft;                   // pane B + divider3 + pane C
+      let cWidth = appRight - e.clientX;
+      cWidth = Math.max(MIN_PANE, Math.min(regionWidth - div3El.offsetWidth - MIN_PANE, cWidth));
+      rightCEl.style.flex = '0 0 ' + cWidth + 'px';
+      rightBEl.style.flex = '0 0 ' + (regionWidth - div3El.offsetWidth - cWidth) + 'px';
+    }
+  });
+
+  window.addEventListener('mouseup', () => {
+    if (dividing)  { dividing = false;  divEl.classList.remove('dragging'); }
+    if (dividing2) { dividing2 = false; div2El.classList.remove('dragging'); }
+    if (dividing3) { dividing3 = false; div3El.classList.remove('dragging'); }
+    document.body.style.cursor = '';
+  });
+
+  // ----- panel maximize on double-click -----
+  // Double-clicking any panel's empty background maximizes it (pushes the other
+  // two to their 140px minimum). A second double-click on the same panel restores
+  // the default even split. Manually dragging a divider also clears the locked state.
+  let maximizedPanel = null;  // 'left' | 'right-a' | 'right-b' | 'right-c' | null
+
+  function snapPanels(panel) {
+    const total = appEl.getBoundingClientRect().width;
+    const d1 = divEl.offsetWidth, d2 = div2El.offsetWidth, d3 = div3El.offsetWidth;
+    const MIN = MIN_PANE;
+
+    leftEl.style.transition   = 'flex-basis .18s ease';
+    rightBEl.style.transition = 'flex .18s ease';
+    rightCEl.style.transition = 'flex .18s ease';
+    setTimeout(() => { leftEl.style.transition = rightBEl.style.transition = rightCEl.style.transition = ''; }, 200);
+
+    // collapse panes B and C to their minimum unless they're the one being maximized
+    const setB = w => rightBEl.style.flex = '0 0 ' + w + 'px';
+    const setC = w => rightCEl.style.flex = '0 0 ' + w + 'px';
+
+    if (panel === maximizedPanel) {                 // restore the even split
+      leftEl.style.flexBasis = Math.round(total / 2) + 'px';
+      setB(MIN); setC(MIN);
+      maximizedPanel = null;
+    } else {
+      maximizedPanel = panel;
+      // the maximized pane takes everything left over after the other three sit at MIN.
+      const slack = total - d1 - d2 - d3 - MIN - MIN - MIN;   // free width beyond three minimums
+      if (panel === 'left')          { leftEl.style.flexBasis = (MIN + slack) + 'px'; setB(MIN); setC(MIN); }
+      else if (panel === 'right-a')  { leftEl.style.flexBasis = MIN + 'px';           setB(MIN); setC(MIN); } // pane A grows to fill
+      else if (panel === 'right-b')  { leftEl.style.flexBasis = MIN + 'px';           setB(MIN + slack); setC(MIN); }
+      else                           { leftEl.style.flexBasis = MIN + 'px';           setB(MIN); setC(MIN + slack); }
+    }
+  }
+
+  // Left panel: allow dblclick anywhere except interactive controls (cells/headers are fine —
+  // grid interactions use mousedown, so dblclick on a cell has no competing behavior).
+  // Right panels: also exclude content elements so clicking interpreted tables doesn't trigger.
+  const CONTROLS = 'button, .tab, .tab-nav, a, input, select, textarea';
+  const CONTENT  = 'td, th, .grp-head, .rp-sheet-divider';
+
+  leftEl.addEventListener('dblclick',  e => {
+    if (!e.target.closest(CONTROLS)) snapPanels('left');
+  });
+  rightEl.addEventListener('dblclick', e => {
+    if (!e.target.closest(CONTROLS + ', ' + CONTENT)) snapPanels('right-a');
+  });
+  rightBEl.addEventListener('dblclick', e => {
+    if (!e.target.closest(CONTROLS + ', ' + CONTENT)) snapPanels('right-b');
+  });
+  rightCEl.addEventListener('dblclick', e => {
+    // a room block uses mousedown to drag, so exclude it from the maximize gesture
+    if (!e.target.closest(CONTROLS + ', .viz-rect')) snapPanels('right-c');
+  });
+
+  // The interpreted pane has a width floor = its default load-in size (left divider at its
+  // 50% default — see #left-pane flex-basis — with pane B collapsed). Pane A's width auto-
+  // fills wider than the floor when divider1 stretches it; pane A's overflow-x:hidden then
+  // clips anything past the floor. So dragging divider2 in first reflows the tables down to
+  // the floor, and only past that does pane B slide over them (curtain) — the tables never
+  // squish below the load-in width. The floor depends only on the window width, so it holds
+  // steady while either divider is dragged and is recomputed only on a window resize.
+  function sizeInterpretedWidth() {
+    const inner = rightEl.querySelector('.rp-inner');
+    if (!inner) return;
+    const appWidth = appEl.getBoundingClientRect().width;
+    // load-in: left = 50%, panes B and C each collapsed to MIN_PANE, the three dividers between.
+    const floor = Math.max(140, appWidth * 0.5
+      - divEl.offsetWidth - div2El.offsetWidth - div3El.offsetWidth - MIN_PANE - MIN_PANE);
+    inner.style.minWidth = floor + 'px';
+  }
+  window.addEventListener('resize', sizeInterpretedWidth);
+
+  function loadFile(file) {
+    const reader = new FileReader();
+    reader.onload = ev => {
+      const data = new Uint8Array(ev.target.result);
+      workbook = XLSX.read(data, {
+        type: 'array',
+        cellStyles: true,
+        cellNF: true,
+        cellText: true,
+        cellDates: true
+      });
+      dropEl.classList.add('hidden');
+      wholeSheetBtn.hidden = false;   // the no-highlight path is now available
+      consolidatedActive = false;     // a fresh workbook clears the standardized doc
+      visualizeActive = false;        // ...and its visualization
+      vizPlaced.clear();              // ...and which rows were placed as blocks
+      vizActiveKey = null;            // ...and any active-block selection
+      vizAreaChanged.clear();         // ...and any resize-driven area-change flags
+      rightBMessage('The standardized program will appear here.\n\nInterpret your sheet, review/correct it in the middle panel, then click the → arrow on the divider to its left.');
+      rightCMessage('Room blocks will appear here.\n\nBuild the standardized program first, then click the ✦ star on the divider to its left to visualize it.');
+      pendingBlocks = [];          // a fresh workbook starts with an empty queue
+      buildTabs();
+      showSheet(workbook.SheetNames[0]);
+      updateTabCounts();
+      updateSubmitButton();
+      rightMessage('Two ways to interpret:\n\n• Click “Interpret whole sheet” (top-right) to send the entire sheet at once.\n\n• Or drag to highlight a block, press Enter to queue it (Shift-drag merges touching blocks), then hit → to interpret your selections.');
+    };
+    reader.readAsArrayBuffer(file);
+  }
+
+  // ----- sheet tabs -----
+  function updateTabNav() {
+    tabPrevEl.disabled = tabsEl.scrollLeft <= 0;
+    tabNextEl.disabled = tabsEl.scrollLeft >= tabsEl.scrollWidth - tabsEl.clientWidth - 1;
+  }
+
+  tabPrevEl.addEventListener('click', () => {
+    tabsEl.scrollLeft -= 120;
+    setTimeout(updateTabNav, 150);
+  });
+  tabNextEl.addEventListener('click', () => {
+    tabsEl.scrollLeft += 120;
+    setTimeout(updateTabNav, 150);
+  });
+  tabsEl.addEventListener('scroll', updateTabNav);
+
+  // Redirect vertical wheel (mouse scroll wheel) to horizontal tab scrolling.
+  // Horizontal touchpad gestures already work natively via deltaX.
+  tabBarEl.addEventListener('wheel', e => {
+    const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+    if (delta === 0) return;
+    e.preventDefault();
+    tabsEl.scrollLeft += delta;
+  }, { passive: false });
+
+  function buildTabs() {
+    tabsEl.innerHTML = '';
+    workbook.SheetNames.forEach(name => {
+      const t = document.createElement('div');
+      t.className = 'tab';
+      t.dataset.name = name;
+      const label = document.createElement('span');
+      label.className = 'tab-label';
+      label.textContent = name;
+      const count = document.createElement('span');
+      count.className = 'tab-count';
+      count.hidden = true;
+      t.append(label, count);
+      t.addEventListener('click', () => showSheet(name));
+      tabsEl.appendChild(t);
+    });
+    const multi = workbook.SheetNames.length > 1;
+    tabBarEl.classList.toggle('visible', multi);
+    if (multi) updateTabNav();
+  }
+
+  // Show, on each tab, how many queued selections live on that sheet.
+  function updateTabCounts() {
+    const per = {};
+    pendingBlocks.forEach(b => { per[b.sheet] = (per[b.sheet] || 0) + 1; });
+    [...tabsEl.children].forEach(t => {
+      const badge = t.querySelector('.tab-count');
+      if (!badge) return;
+      const n = per[t.dataset.name] || 0;
+      badge.textContent = String(n);
+      badge.hidden = n === 0;
+    });
+  }
+
+  function showSheet(name) {
+    currentSheetName = name;
+    let activeTab = null;
+    [...tabsEl.children].forEach(t => {
+      const on = t.dataset.name === name;
+      t.classList.toggle('active', on);
+      if (on) activeTab = t;
+    });
+    // scroll the active tab into view within the clipped strip
+    if (activeTab) {
+      const tLeft = activeTab.offsetLeft;
+      const tRight = tLeft + activeTab.offsetWidth;
+      if (tLeft < tabsEl.scrollLeft) {
+        tabsEl.scrollLeft = tLeft - 8;
+      } else if (tRight > tabsEl.scrollLeft + tabsEl.clientWidth) {
+        tabsEl.scrollLeft = tRight - tabsEl.clientWidth + 8;
+      }
+      updateTabNav();
+    }
+    renderSheet(workbook.Sheets[name]);
+    wrapEl.scrollTop = 0;
+    wrapEl.scrollLeft = 0;
+  }
+
+  // ----- cell selection (click + drag, like Excel) -----
+  // Throttle via rAF so we do at most one DOM pass per frame during rapid drag.
+  function scheduleApplySelection() {
+    if (selRafId !== null) return;
+    selRafId = requestAnimationFrame(() => { selRafId = null; applySelection(); });
+  }
+
+  // ----- union-of-rectangles geometry (drives the irregular live boundary) -----
+  function normDrag(d) {
+    return d ? {
+      minR: Math.min(d.aR, d.fR), maxR: Math.max(d.aR, d.fR),
+      minC: Math.min(d.aC, d.fC), maxC: Math.max(d.aC, d.fC)
+    } : null;
+  }
+  // Every rectangle making up a selection: banked pieces plus the active drag.
+  function selRects(s) {
+    if (!s) return [];
+    const rs = s.rects.slice();
+    const d = normDrag(s.drag);
+    if (d) rs.push(d);
+    return rs;
+  }
+  function selBounds(s) {
+    const rs = selRects(s);
+    if (!rs.length) return null;
+    let minR = Infinity, maxR = -Infinity, minC = Infinity, maxC = -Infinity;
+    for (const t of rs) {
+      minR = Math.min(minR, t.minR); maxR = Math.max(maxR, t.maxR);
+      minC = Math.min(minC, t.minC); maxC = Math.max(maxC, t.maxC);
+    }
+    return { minR, maxR, minC, maxC };
+  }
+  function ptInRects(rects, r, c) {
+    for (const t of rects) if (r >= t.minR && r <= t.maxR && c >= t.minC && c <= t.maxC) return true;
+    return false;
+  }
+  function cellInRects(rects, cell) {
+    for (const t of rects)
+      if (cell.r <= t.maxR && cell.r + cell.rs - 1 >= t.minR &&
+          cell.c <= t.maxC && cell.c + cell.cs - 1 >= t.minC) return true;
+    return false;
+  }
+  // Two rects "touch" if they overlap or share an edge (corner-only contact excluded).
+  function rectsTouch(a, b) {
+    const rOver = a.minR <= b.maxR && a.maxR >= b.minR;
+    const cOver = a.minC <= b.maxC && a.maxC >= b.minC;
+    const rAdj  = a.minR <= b.maxR + 1 && a.maxR >= b.minR - 1;
+    const cAdj  = a.minC <= b.maxC + 1 && a.maxC >= b.minC - 1;
+    return (rOver && cOver) || (rOver && cAdj) || (cOver && rAdj);
+  }
+  function selIsEmpty(s) { return !s || (s.rects.length === 0 && !s.drag); }
+  function bankDrag(s) {
+    const d = normDrag(s.drag);
+    if (d) s.rects.push(d);
+    s.drag = null;
+  }
+
+  // Subtle one-shot glow over the whole union, signifying it is now one context.
+  function flashUnite() {
+    if (!sel) return;
+    if (uniteTimer) clearTimeout(uniteTimer);
+    const rects = selRects(sel);
+    const els = [];
+    for (const cell of cellEls) if (cellInRects(rects, cell)) els.push(cell.el);
+    els.forEach(el => el.classList.remove('unite'));
+    void wrapEl.offsetWidth;                       // one reflow so the animation restarts
+    els.forEach(el => el.classList.add('unite'));
+    uniteTimer = setTimeout(() => els.forEach(el => el.classList.remove('unite')), 650);
+  }
+
+  function applySelection() {
+    const rects = sel ? selRects(sel) : [];
+    const nextSelCells = new Set();
+
+    for (const cell of cellEls) {
+      const inSel = rects.length > 0 && cellInRects(rects, cell);
+      const wasSel = prevSelCells.has(cell);
+
+      // Skip cells untouched by both old and new selection — no DOM work needed.
+      if (!inSel && !wasSel) continue;
+
+      if (inSel) {
+        nextSelCells.add(cell);
+        const isAnchor = sel.anchor && cell.r === sel.anchor.r && cell.c === sel.anchor.c;
+        cell.el.classList.toggle('sel', !isAnchor);
+
+        // An edge is a boundary edge wherever the neighbour across it is not selected,
+        // so the accent traces the true (possibly irregular) outline of the union.
+        const sh = [];
+        if (!ptInRects(rects, cell.r - 1, cell.c))            sh.push('inset 0 2px 0 0 var(--accent)');
+        if (!ptInRects(rects, cell.r + cell.rs, cell.c))      sh.push('inset 0 -2px 0 0 var(--accent)');
+        if (!ptInRects(rects, cell.r, cell.c - 1))            sh.push('inset 2px 0 0 0 var(--accent)');
+        if (!ptInRects(rects, cell.r, cell.c + cell.cs))      sh.push('inset -2px 0 0 0 var(--accent)');
+        const shadow = sh.join(',');
+        if (cell.el.style.boxShadow !== shadow) cell.el.style.boxShadow = shadow;
+
+        const needsLift = sh.length > 0;
+        if (needsLift) {
+          if (cell.el.style.position !== 'relative') cell.el.style.position = 'relative';
+          if (cell.el.style.zIndex !== '5')          cell.el.style.zIndex = '5';
+        } else {
+          if (cell.el.style.position) cell.el.style.position = '';
+          if (cell.el.style.zIndex)   cell.el.style.zIndex = '';
+        }
+      } else {
+        // Was selected, now isn't — clear.
+        cell.el.classList.remove('sel');
+        cell.el.style.boxShadow = '';
+        cell.el.style.position = '';
+        cell.el.style.zIndex = '';
+      }
+    }
+
+    prevSelCells = nextSelCells;
+
+    // Tint a header if any rect of the union spans that row/column.
+    for (const c in colHeads) colHeads[c].classList.toggle('hh', rects.some(t => +c >= t.minC && +c <= t.maxC));
+    for (const r in rowHeads) rowHeads[r].classList.toggle('hh', rects.some(t => +r >= t.minR && +r <= t.maxR));
+
+    updateSubmitButton();
+  }
+
+  // Outline every queued selection on the CURRENT sheet with a dashed border and
+  // stamp its number on the top-left cell, so each block on the left maps to a
+  // section on the right. Blocks queued on other sheets stay tracked, just unpainted.
+  function paintAnalyzed() {
+    const BORDER = '2px dashed #4a88c8';
+    const here = pendingBlocks.filter(b => b.sheet === currentSheetName);
+
+    // restore the cells we last bordered (only ours — leaves Excel borders alone)
+    paintedBorderCells.forEach(el => {
+      el.style.borderTop = el.style.borderBottom = el.style.borderLeft = el.style.borderRight = '';
+    });
+    paintedBorderCells = new Set();
+
+    // drop old number tags
+    wrapEl.querySelectorAll('td.has-badge').forEach(td => {
+      td.classList.remove('has-badge');
+      const b = td.querySelector(':scope > .region-badge');
+      if (b) b.remove();
+    });
+
+    for (const cell of cellEls) {
+      let top = false, bottom = false, left = false, right = false;
+      for (const reg of here) {
+        const rects = reg.rects || [{ minR: reg.minR, maxR: reg.maxR, minC: reg.minC, maxC: reg.maxC }];
+        if (!cellInRects(rects, cell)) continue;
+        // border each edge whose neighbour lies outside this region's union
+        if (!ptInRects(rects, cell.r - 1, cell.c))       top    = true;
+        if (!ptInRects(rects, cell.r + cell.rs, cell.c)) bottom = true;
+        if (!ptInRects(rects, cell.r, cell.c - 1))       left   = true;
+        if (!ptInRects(rects, cell.r, cell.c + cell.cs)) right  = true;
+      }
+      if (top || bottom || left || right) {
+        if (top)    cell.el.style.borderTop    = BORDER;
+        if (bottom) cell.el.style.borderBottom = BORDER;
+        if (left)   cell.el.style.borderLeft   = BORDER;
+        if (right)  cell.el.style.borderRight  = BORDER;
+        paintedBorderCells.add(cell.el);
+      }
+    }
+
+    for (const reg of here) {
+      // anchor the number on the top-left-most cell that is actually inside the region
+      const rects = reg.rects || [{ minR: reg.minR, maxR: reg.maxR, minC: reg.minC, maxC: reg.maxC }];
+      let aR = Infinity, aC = Infinity;
+      for (const t of rects) if (t.minR < aR || (t.minR === aR && t.minC < aC)) { aR = t.minR; aC = t.minC; }
+      const td = wrapEl.querySelector('td[data-r="' + aR + '"][data-c="' + aC + '"]');
+      if (!td) continue;                  // anchor hidden under a merge — outline still shows
+      td.classList.add('has-badge');
+      const span = document.createElement('span');
+      span.className = 'region-badge';
+      span.textContent = reg.label;
+      td.appendChild(span);
+    }
+  }
+
+  function updateSubmitButton() {
+    const n = pendingBlocks.length;
+    if (wholeSheetBtn) wholeSheetBtn.disabled = interpretBusy;
+    submitBtn.disabled = interpretBusy || (n === 0 && selIsEmpty(sel));
+    submitBtn.classList.toggle('pending', n > 0 && !interpretBusy);
+    if (n > 0) { submitCount.hidden = false; submitCount.textContent = String(n); }
+    else { submitCount.hidden = true; }
+    submitBtn.title = n > 0
+      ? ('Interpret ' + n + ' queued selection' + (n > 1 ? 's' : ''))
+      : 'Drag a block (Shift-drag to merge touching blocks into one boundary), press Enter to queue it, or click to interpret the current selection';
+    updateConsolidateButton();   // keep the consolidate arrow's state (busy / has-data) in sync
+  }
+
+  wrapEl.addEventListener('mousedown', e => {
+    if (e.button !== 0) return;
+    const td = e.target.closest('tbody td');
+    if (!td) return;
+    e.preventDefault();
+    const r = +td.dataset.r, c = +td.dataset.c;
+    if (e.shiftKey && !selIsEmpty(sel)) {
+      // additive: bank whatever was live, then start a new piece of the same boundary
+      bankDrag(sel);
+      sel.drag = { aR: r, aC: c, fR: r, fC: c };
+      sel.anchor = { r, c };
+      sel.additive = true;
+      sel.united = false;
+      // a shift-click that already lands on/against the union unites immediately
+      const d0 = normDrag(sel.drag);
+      if (sel.rects.some(t => rectsTouch(t, d0))) { sel.united = true; flashUnite(); }
+    } else {
+      // plain drag: start a fresh single-rectangle selection
+      sel = { rects: [], drag: { aR: r, aC: c, fR: r, fC: c }, anchor: { r, c }, additive: false, united: false };
+    }
+    selecting = true;
+    applySelection();
+  });
+
+  wrapEl.addEventListener('mousemove', e => {
+    if (!selecting || !sel || !sel.drag) return;
+    const td = e.target.closest('tbody td');
+    if (!td) return;
+    const r = +td.dataset.r, c = +td.dataset.c;
+    if (r === sel.drag.fR && c === sel.drag.fC) return; // pointer still on same cell — skip
+    sel.drag.fR = r; sel.drag.fC = c;
+
+    // while extending an additive piece, watch for it touching/overlapping the existing
+    // union — the moment it does, it reads as one boundary, so fire the unite glow once
+    if (sel.additive && sel.rects.length) {
+      const d = normDrag(sel.drag);
+      const touching = sel.rects.some(t => rectsTouch(t, d));
+      if (touching && !sel.united) { sel.united = true; flashUnite(); }
+      else if (!touching) { sel.united = false; }
+    }
+    scheduleApplySelection();
+  });
+
+  // ----- column / row resizing (drag header borders, like Excel) -----
+  function setHoverCursor(el, cursor) {
+    if (hoverEl && hoverEl !== el) hoverEl.style.cursor = '';
+    hoverEl = el;
+    if (el) el.style.cursor = cursor;
+  }
+
+  function updateResizeCursor(e) {
+    // column edges live on the header row
+    const colTh = e.target.closest('thead th[data-c]');
+    if (colTh) {
+      const rect = colTh.getBoundingClientRect();
+      const c = +colTh.dataset.c;
+      if (rect.right - e.clientX <= EDGE) {
+        hoverHandle = { type: 'col', c: c };
+        setHoverCursor(colTh, 'col-resize');
+        return;
+      }
+      if (e.clientX - rect.left <= EDGE && colEls[c - 1]) {   // shared border = previous column
+        hoverHandle = { type: 'col', c: c - 1 };
+        setHoverCursor(colTh, 'col-resize');
+        return;
+      }
+    }
+
+    // row edges live on the row-number column
+    const rowTh = e.target.closest('th.rowhead');
+    if (rowTh) {
+      const rect = rowTh.getBoundingClientRect();
+      if (rect.bottom - e.clientY <= EDGE) {
+        hoverHandle = { type: 'row', tr: rowTh.parentElement };
+        setHoverCursor(rowTh, 'row-resize');
+        return;
+      }
+      if (e.clientY - rect.top <= EDGE && rowTh.parentElement.previousElementSibling) {
+        hoverHandle = { type: 'row', tr: rowTh.parentElement.previousElementSibling };
+        setHoverCursor(rowTh, 'row-resize');
+        return;
+      }
+    }
+
+    hoverHandle = null;
+    setHoverCursor(null, '');
+  }
+
+  function doResize(e) {
+    if (resize.type === 'col') {
+      const w = Math.max(20, resize.start + (e.clientX - resize.origin));
+      if (resize.col) resize.col.style.width = w + 'px';
+      if (resize.th)  resize.th.style.width  = w + 'px';
+    } else {
+      const h = Math.max(10, resize.start + (e.clientY - resize.origin));
+      resize.el.style.height = h + 'px';
+    }
+  }
+
+  wrapEl.addEventListener('mousedown', e => {
+    if (!hoverHandle || e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();               // don't let a resize start a cell selection
+    if (hoverHandle.type === 'col') {
+      const c   = hoverHandle.c;
+      const col = colEls[c];
+      const th  = colHeads[c];
+      const startW = th ? Math.round(th.getBoundingClientRect().width) : (parseInt(col?.style.width, 10) || 64);
+      resize = { type: 'col', col, th, origin: e.clientX, start: startW };
+    } else {
+      const el = hoverHandle.tr;
+      resize = { type: 'row', el, origin: e.clientY, start: el.getBoundingClientRect().height };
+    }
+    document.body.style.cursor = resize.type === 'col' ? 'col-resize' : 'row-resize';
+  }, true);
+
+  window.addEventListener('mousemove', e => {
+    if (resize) { doResize(e); return; }
+    if (selecting) return;             // a cell drag is in progress
+    updateResizeCursor(e);
+  });
+
+  window.addEventListener('mouseup', () => {
+    if (selecting && sel && sel.drag) {   // settle the drag into the union as a banked piece
+      bankDrag(sel);
+      applySelection();
+    }
+    selecting = false;
+    if (resize) { resize = null; document.body.style.cursor = ''; }
+  });
+
+  // ----- helpers -----
+  function colWidthPx(col) {
+    const c = col || {};
+    if (c.wpx != null) return Math.round(c.wpx);
+    if (c.wch != null) return Math.round(c.wch * 7 + 5);
+    if (c.width != null) return Math.round(c.width * 7 + 5);
+    return 64; // Excel default
+  }
+  function rowHeightPx(row) {
+    const r = row || {};
+    if (r.hpx != null) return Math.round(r.hpx);
+    if (r.hpt != null) return Math.round(r.hpt * 4 / 3);
+    return 20; // Excel default
+  }
+
+  // ----- cell style helpers -----
+  function resolveColor(c) {
+    if (!c || !c.rgb) return null;
+    const h = c.rgb.length === 8 ? c.rgb.slice(2) : c.rgb;
+    return /^[0-9a-f]{6}$/i.test(h) ? '#' + h : null;
+  }
+
+  function xlBorderCss(style) {
+    if (style === 'thick') return '3px solid';
+    if (style === 'medium') return '2px solid';
+    if (style === 'double') return '3px double';
+    if (style === 'dotted') return '1px dotted';
+    if (style === 'mediumDashed' || style === 'mediumDashDot') return '2px dashed';
+    if (style === 'dashed' || style === 'dashDot' || style === 'dashDotDot' || style === 'slantDashDot') return '1px dashed';
+    return '1px solid'; // thin, hair, default
+  }
+
+  function cellInlineStyle(cell) {
+    if (!cell || !cell.s) return '';
+    const s = cell.s;
+    const css = [];
+
+    if (s.fill && s.fill.patternType && s.fill.patternType !== 'none') {
+      const fg = resolveColor(s.fill.fgColor);
+      if (fg) css.push('--cell-fill:' + fg);
+    }
+
+    if (s.font) {
+      if (s.font.bold)   css.push('font-weight:bold');
+      if (s.font.italic) css.push('font-style:italic');
+      const td = [s.font.underline && 'underline', s.font.strike && 'line-through'].filter(Boolean);
+      if (td.length) css.push('text-decoration:' + td.join(' '));
+      const fc = resolveColor(s.font.color);
+      if (fc) css.push('color:' + fc);
+    }
+
+    if (s.border) {
+      for (const side of ['top', 'right', 'bottom', 'left']) {
+        const b = s.border[side];
+        if (b && b.style) {
+          css.push('border-' + side + ':' + xlBorderCss(b.style) + ' ' + (resolveColor(b.color) || '#000'));
+        }
+      }
+    }
+
+    return css.join(';');
+  }
+
+  // ----- grid rendering -----
+  function renderSheet(ws) {
+    currentWs = ws;
+    if (!ws || !ws['!ref']) { wrapEl.innerHTML = ''; return; }
+
+    const range  = XLSX.utils.decode_range(ws['!ref']);
+    const cols   = ws['!cols'] || [];
+    const rows   = ws['!rows'] || [];
+    const merges = ws['!merges'] || [];
+
+    // Small padding so the grid doesn't feel clipped at the last data cell.
+    const endR = range.e.r + 3;
+    const endC = range.e.c + 3;
+
+    // Map merged regions: anchor cell -> {rs, cs}; covered cells -> skip.
+    const anchor = {};   // "r,c" -> {rs, cs}
+    const skip   = {};   // "r,c" -> true
+    merges.forEach(m => {
+      anchor[m.s.r + ',' + m.s.c] = {
+        rs: m.e.r - m.s.r + 1,
+        cs: m.e.c - m.s.c + 1
+      };
+      for (let r = m.s.r; r <= m.e.r; r++)
+        for (let c = m.s.c; c <= m.e.c; c++)
+          if (!(r === m.s.r && c === m.s.c)) skip[r + ',' + c] = true;
+    });
+
+    const html = [];
+    html.push('<table class="sheet">');
+
+    // colgroup carries the per-column widths
+    html.push('<colgroup>');
+    html.push('<col style="width:var(--rowhead-w)">');
+    for (let c = range.s.c; c <= endC; c++)
+      html.push('<col data-c="' + c + '" style="width:' + colWidthPx(cols[c]) + 'px">');
+    html.push('</colgroup>');
+
+    // header row: corner + column letters
+    html.push('<thead><tr>');
+    html.push('<th class="corner"></th>');
+    for (let c = range.s.c; c <= endC; c++)
+      html.push('<th data-c="' + c + '">' + XLSX.utils.encode_col(c) + '</th>');
+    html.push('</tr></thead>');
+
+    // body rows
+    html.push('<tbody>');
+    for (let r = range.s.r; r <= endR; r++) {
+      const h = rowHeightPx(rows[r]);
+      html.push('<tr style="height:' + h + 'px">');
+      html.push('<th class="rowhead" data-r="' + r + '">' + (r + 1) + '</th>');
+      for (let c = range.s.c; c <= endC; c++) {
+        const key = r + ',' + c;
+        if (skip[key]) continue;
+
+        const cell = ws[XLSX.utils.encode_cell({ r: r, c: c })];
+        let cls = '';
+        let span = '';
+        let rs = 1, cs = 1;
+
+        if (anchor[key]) {
+          const a = anchor[key];
+          rs = a.rs; cs = a.cs;
+          if (a.rs > 1) span += ' rowspan="' + a.rs + '"';
+          if (a.cs > 1) span += ' colspan="' + a.cs + '"';
+        }
+
+        let text = '';
+        if (cell) {
+          text = (cell.w != null) ? cell.w : (cell.v != null ? String(cell.v) : '');
+          if (cell.t === 'n') cls = 'num';
+          else if (cell.t === 'b') cls = 'bool';
+        }
+
+        const inlineStyle = cellInlineStyle(cell);
+        html.push(
+          '<td data-r="' + r + '" data-c="' + c + '" data-rs="' + rs + '" data-cs="' + cs + '"' +
+          span + (cls ? ' class="' + cls + '"' : '') +
+          (inlineStyle ? ' style="' + inlineStyle + '"' : '') +
+          '>' + escapeHtml(text) + '</td>'
+        );
+      }
+      html.push('</tr>');
+    }
+    html.push('</tbody></table>');
+
+    wrapEl.innerHTML = html.join('');
+
+    // Cache element references for selection painting.
+    cellEls = [...wrapEl.querySelectorAll('tbody td')].map(el => ({
+      el: el,
+      r: +el.dataset.r, c: +el.dataset.c,
+      rs: +el.dataset.rs, cs: +el.dataset.cs
+    }));
+    colHeads = {};
+    wrapEl.querySelectorAll('thead th[data-c]').forEach(th => { colHeads[+th.dataset.c] = th; });
+    rowHeads = {};
+    wrapEl.querySelectorAll('th.rowhead').forEach(th => { rowHeads[+th.dataset.r] = th; });
+    colEls = {};
+    wrapEl.querySelectorAll('colgroup col[data-c]').forEach(col => { colEls[+col.dataset.c] = col; });
+
+    sel = null;
+    selecting = false;
+    prevSelCells = new Set();
+    if (selRafId !== null) { cancelAnimationFrame(selRafId); selRafId = null; }
+    crossR = crossC = null;   // old highlighted cells are gone with the re-render
+    paintedBorderCells = new Set();  // the rebuilt grid carries no painted borders yet
+    paintAnalyzed();          // restore outlines for any queued blocks on this sheet
+    updateSubmitButton();
+  }
+
+  function escapeHtml(s) {
+    return String(s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+  }
+
+  // =====================================================================
+  // Interpretation pipeline (selective). Press Enter on a highlighted block:
+  //   Stage A  extract the selection as a coordinate-tagged payload
+  //   Stage B  POST it to the local proxy (/api/interpret) for one LLM call
+  //   Stage C  validate the model's references, lift every value from the
+  //            sheet by coordinate, and render grouped tables on the right.
+  // The model only decides meaning/order and refers to cells by row-id and
+  // column letter; it never emits a value. Anything shown on the right is
+  // lifted here from the original cells, so it cannot invent a room or area.
+  // =====================================================================
+
+  // ---- Enter queues the current selection; the divider arrow sends the whole batch ----
+  window.addEventListener('keydown', e => {
+    const ae = document.activeElement;
+    if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.isContentEditable)) return;
+
+    if (e.key === 'Enter' || e.key === 'e' || e.key === 'E') {
+      if (!workbook || selIsEmpty(sel)) return;
+      e.preventDefault();
+      queueSelection();
+      return;
+    }
+    // Escape clears the queue and its outlines (only while something is queued)
+    if (e.key === 'Escape' && pendingBlocks.length) {
+      e.preventDefault();
+      pendingBlocks = [];
+      paintAnalyzed();
+      updateTabCounts();
+      updateSubmitButton();
+      rightMessage('Drag to select a block. Hold Shift and drag a touching block to merge it into one boundary. Press Enter to queue — then hit → to interpret.');
+    }
+  });
+
+  // ---- Stage A: extract the highlighted block ----
+  function buildSelectionPayload() {
+    if (selIsEmpty(sel) || !currentWs) return null;
+    const rects = selRects(sel);
+    const b = selBounds(sel);
+    const minR = b.minR, maxR = b.maxR, minC = b.minC, maxC = b.maxC;
+
+    const cols = [];
+    for (let c = minC; c <= maxC; c++)
+      if (rects.some(t => c >= t.minC && c <= t.maxC))   // only columns the boundary touches
+        cols.push({ c, letter: XLSX.utils.encode_col(c) });
+
+    const rows = [];
+    for (let r = minR; r <= maxR; r++) {
+      const cells = [];
+      for (let c = minC; c <= maxC; c++) {
+        if (!ptInRects(rects, r, c)) continue;     // outside the irregular boundary
+        const coord = XLSX.utils.encode_cell({ r, c });
+        const cell = currentWs[coord];
+        if (!cell) continue;                       // empty cells are not sent
+        const value = (cell.w != null) ? cell.w : (cell.v != null ? cell.v : '');
+        const s = cell.s || {};
+        cells.push({
+          col: XLSX.utils.encode_col(c),
+          coord, value,
+          num: (cell.t === 'n' && typeof cell.v === 'number') ? cell.v : null,
+          t: cell.t || null,
+          numFmt: cell.z != null ? String(cell.z) : null,
+          bold: !!(s.font && s.font.bold),
+          indent: (s.alignment && s.alignment.indent) || 0,
+          struck: !!(s.font && s.font.strike)
+        });
+      }
+      if (cells.length) rows.push({ rid: r + 1, cells });   // rid = 1-based Excel row
+    }
+
+    return {
+      range: { from: XLSX.utils.encode_cell({ r: minR, c: minC }),
+               to:   XLSX.utils.encode_cell({ r: maxR, c: maxC }) },
+      cols, rows
+    };
+  }
+
+  // ---- Queue the current selection as its own block (no API call yet) ----
+  function queueSelection() {
+    const block = buildSelectionPayload();
+    if (!block || !block.rows.length) {
+      rightStatus('That selection has no content. Highlight cells with data, then press Enter.', false);
+      return;
+    }
+    const bb = selBounds(sel);
+    const rects = selRects(sel).map(t => ({ minR: t.minR, maxR: t.maxR, minC: t.minC, maxC: t.maxC }));
+    const key = JSON.stringify(rects.map(t => [t.minR, t.maxR, t.minC, t.maxC]).sort());
+
+    // ignore an exact re-press of an already-queued region on this same sheet
+    const dup = pendingBlocks.some(b => b.sheet === currentSheetName && b.key === key);
+    if (!dup) {
+      const label = String(pendingBlocks.length + 1);
+      block.id = 'b' + label;
+      block.sheet = currentSheetName;
+      pendingBlocks.push({ sheet: currentSheetName, label, key, rects,
+        minR: bb.minR, maxR: bb.maxR, minC: bb.minC, maxC: bb.maxC, block });
+    }
+
+    sel = null;             // drop the live (green) selection; the dashed outline + number now mark it
+    applySelection();
+    paintAnalyzed();
+    updateTabCounts();
+    updateSubmitButton();
+
+    const n = pendingBlocks.length;
+    rightStatus(n + ' selection' + (n > 1 ? 's' : '') +
+      ' queued.\nAdd more with Enter — including on other tabs — then press the → button to interpret them together.', false);
+  }
+
+  // ---- "Interpret whole sheet": the no-highlight path ----
+  // Selects the sheet's entire used range as one block and interprets it immediately,
+  // so the user never has to draw a boundary. The model still does all the structural
+  // work (header row, column meaning, department grouping) on that single block, and
+  // Stage C lifts every value by coordinate exactly as it does for a hand-drawn block.
+  function interpretWholeSheet() {
+    if (interpretBusy || !workbook || !currentWs || !currentWs['!ref']) return;
+    const range = XLSX.utils.decode_range(currentWs['!ref']);
+    sel = {
+      rects: [{ minR: range.s.r, maxR: range.e.r, minC: range.s.c, maxC: range.e.c }],
+      drag: null, anchor: { r: range.s.r, c: range.s.c }, additive: false, united: false
+    };
+    applySelection();
+    queueSelection();      // bank the full-sheet rectangle as a block (deduped per sheet)
+    submitBlocks();        // send the whole queue (typically just this block) in one call
+  }
+
+  wholeSheetBtn.addEventListener('click', e => { e.preventDefault(); interpretWholeSheet(); });
+
+  // ---- Stage B: send every queued block in a single LLM call via the local proxy ----
+  async function submitBlocks() {
+    if (interpretBusy) return;
+    // convenience: clicking the arrow with an un-queued live selection queues it first
+    if (!pendingBlocks.length && !selIsEmpty(sel)) queueSelection();
+    if (!pendingBlocks.length) {
+      rightStatus('Highlight a block of cells and press Enter to queue it first.', false);
+      return;
+    }
+
+    const blocks = pendingBlocks.map(b => b.block);
+    interpretBusy = true;
+    submitBtn.classList.add('loading');
+    updateSubmitButton();
+    showProgress(blocks.length);
+
+    try {
+      const resp = await fetch('/api/interpret', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ blocks })
+      });
+
+      // A failure before streaming begins comes back as a single JSON error.
+      if (!resp.ok) {
+        const data = await resp.json().catch(() => ({}));
+        rightStatus(data.error || ('Request failed (' + resp.status + ').'), true);
+        return;
+      }
+
+      // Otherwise the proxy streams newline-delimited progress lines, then a final
+      // `result` line carrying the parsed interpretation (or an `error` line).
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = '', finalBlocks = null, streamErr = null;
+      // Track when we last yielded to the browser so we can repaint the progress bar
+      // incrementally even when the model streams very fast. `await reader.read()` only
+      // yields to microtasks — not to the renderer — so without an explicit yield the
+      // entire stream can process in one JS turn and the bar jumps straight to 100%.
+      let lastPaint = 0;
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        let nl;
+        while ((nl = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+          if (!line) continue;
+          let evt;
+          try { evt = JSON.parse(line); } catch { continue; }
+          if (evt.type === 'progress') updateProgress(evt.completed, evt.total, evt.bytes);
+          else if (evt.type === 'result') finalBlocks = evt.blocks || [];
+          else if (evt.type === 'error') streamErr = evt.error;
+        }
+        // Yield to the browser at most ~20×/s so intermediate progress states paint.
+        const now = performance.now();
+        if (now - lastPaint > 50) {
+          await new Promise(r => setTimeout(r, 0));
+          lastPaint = performance.now();
+        }
+      }
+
+      if (streamErr) { rightStatus(streamErr, true); return; }
+      if (!finalBlocks) { rightStatus('No interpretation was returned.', true); return; }
+      updateProgress(blocks.length, blocks.length, null);  // snap the bar to 100%
+
+      // match each returned interpretation back to its block by id; a block the model
+      // dropped renders its own per-section notice rather than sinking the whole batch.
+      const byId = {};
+      finalBlocks.forEach(r => { if (r && r.block_id != null) byId[r.block_id] = r; });
+      const results = pendingBlocks.map(b => {
+        const base = { label: b.label, sheet: b.sheet, range: b.block.range };
+        const interp = byId[b.block.id];
+        if (!interp) return Object.assign(base, { error: 'This selection could not be interpreted.' });
+        return Object.assign(base, { model: reconcile(b.block, interp) });
+      });
+      renderInterpretation(results);
+    } catch (err) {
+      rightStatus('Could not reach the interpreter. Is `npm run dev` running?\n' + (err.message || err), true);
+    } finally {
+      interpretBusy = false;
+      submitBtn.classList.remove('loading');
+      updateSubmitButton();
+    }
+  }
+
+  // ---- interpretation progress bar (driven by the streamed `progress` lines) ----
+  function showProgress(total) {
+    progTotal = total; progCompleted = 0; progBytesAtBlock = 0; progFrac = 0;
+    const many = total > 1;
+    rightEl.innerHTML =
+      '<div class="rp-progress" role="status" aria-live="polite">' +
+        '<div class="rp-progress-label">Interpreting' +
+          (many ? ' <span class="rp-progress-count">0 / ' + total + '</span>' : ' …') +
+        '</div>' +
+        '<div class="rp-progress-track"><div class="rp-progress-fill waiting"></div></div>' +
+        '<div class="rp-progress-pct">0%</div>' +
+      '</div>';
+  }
+
+  function updateProgress(completed, total, bytes) {
+    const fill = rightEl.querySelector('.rp-progress-fill');
+    if (!fill) return;
+    if (fill.classList.contains('waiting')) {   // first real signal -> determinate
+      fill.classList.remove('waiting');
+      fill.style.transform = '';
+      // The .waiting class forces width:38%; removing it while setting a smaller real
+      // width would trigger a backwards CSS transition (38% → 5%). Suppress the
+      // transition for this one snap, then restore it so later updates animate.
+      fill.style.transition = 'none';
+      const _f = fill;
+      requestAnimationFrame(() => requestAnimationFrame(() => { _f.style.transition = ''; }));
+    }
+    // each completed block is a real checkpoint; within the block in flight, ease toward
+    // (but never to) the next boundary using the real streamed byte count.
+    if (completed > progCompleted) { progCompleted = completed; progBytesAtBlock = bytes || 0; }
+    const within = (bytes != null && total > 0)
+      ? Math.min(0.95, 1 - Math.exp(-Math.max(0, bytes - progBytesAtBlock) / PROG_SCALE))
+      : 0;
+    let frac = total > 0 ? (progCompleted + within) / total : 0;
+    frac = Math.max(progFrac, Math.min(1, frac));   // monotonic — never regress
+    progFrac = frac;
+
+    fill.style.width = (frac * 100).toFixed(1) + '%';
+    const pct = rightEl.querySelector('.rp-progress-pct');
+    if (pct) pct.textContent = Math.round(frac * 100) + '%';
+    const count = rightEl.querySelector('.rp-progress-count');
+    if (count) count.textContent = Math.min(progCompleted, total) + ' / ' + total;
+  }
+
+  // arrow button on the divider: don't let its mousedown start a divider drag
+  submitBtn.addEventListener('mousedown', e => { e.stopPropagation(); });
+  submitBtn.addEventListener('click', e => { e.preventDefault(); submitBlocks(); });
+
+  // ---- Stage C: validate references, lift values by coordinate ----
+  function reconcile(payload, result) {
+
+    // indexes built from the sheet-derived payload (the source of truth)
+    const colByLetter = {};
+    payload.cols.forEach(c => { colByLetter[c.letter] = c; });
+    const rowByRid = {};
+    payload.rows.forEach(row => { rowByRid[row.rid] = row; });
+
+    const headerRid = (typeof result.header_row === 'number') ? result.header_row : null;
+
+    // column -> inferred field (+ confidence); phantom columns are dropped
+    const fieldByLetter = {};
+    const colInfo = {};
+    (result.columns || []).forEach(col => {
+      if (!col || !colByLetter[col.col]) return;
+      if (fieldByLetter[col.col]) return;            // keep the first label per column
+      fieldByLetter[col.col] = col.field || 'unmapped';
+      colInfo[col.col] = clamp01(col.confidence);
+    });
+
+    // abbreviation expansions, applied only on an exact raw-value match (safe)
+    const expand = {};
+    (result.expansions || []).forEach(x => { if (x && x.raw != null) expand[String(x.raw)] = x.full; });
+
+    const rowConf = {};
+    (result.row_confidence || []).forEach(rc => { if (rc && typeof rc.rid === 'number') rowConf[rc.rid] = clamp01(rc.confidence); });
+
+    // candidate rooms = every populated row except the header row
+    const dataRids = payload.rows.map(r => r.rid).filter(rid => rid !== headerRid);
+    const placed = new Set();
+    const dup = new Set();
+
+    const groups = (result.groups || []).map(g => {
+      const rooms = [];
+      (g.rows || []).forEach(rid => {
+        if (!rowByRid[rid] || rid === headerRid) return;
+        if (placed.has(rid)) { dup.add(rid); return; }
+        placed.add(rid);
+        rooms.push(liftRoom(rowByRid[rid], fieldByLetter, expand, rowConf));
+      });
+      const labelSource = (g.label_source && coordExists(g.label_source, payload)) ? g.label_source : null;
+      return {
+        label: g.label || '(unlabeled)',
+        grouper: g.grouper || 'group',
+        labelSource,
+        inferred: !labelSource,                       // no backing cell => model-inferred label
+        confidence: clamp01(g.confidence),
+        rooms
+      };
+    });
+
+    // Drop sections that are subtotal / grossing / summary lines, not real tables.
+    // The label list lives in negation-keywords.js (one editable source of truth,
+    // also shown to the model). A "table" on the right is a group, so suppressing
+    // it here is exactly "do not create a standalone table for this label".
+    const suppressed = [];
+    const keptGroups = groups.filter(g => {
+      if (isNegatedGroupLabel(g.label)) { suppressed.push({ label: g.label, grouper: g.grouper }); return false; }
+      return true;
+    });
+
+    // keep only meaningful columns. Discard catch-all "unused"/"unmapped" titles,
+    // and any column that is blank in every room (e.g. a "department" column whose
+    // values actually live in section headers, which became group bands instead).
+    const allRooms = keptGroups.reduce((acc, g) => acc.concat(g.rooms), []);
+    const columnHasData = letter => allRooms.some(room => !isMissingCell(room.fields[letter]));
+
+    const columns = [];
+    const hiddenCols = [];
+    payload.cols.forEach(c => {
+      const field = fieldByLetter[c.letter];
+      if (!field) return;                                   // column the model never labeled
+      if (isDiscardableField(field) || !columnHasData(c.letter)) { hiddenCols.push(c.letter); return; }
+      columns.push({ letter: c.letter, field, confidence: colInfo[c.letter] });
+    });
+
+    // Cells the model judged accidentally blank (a value belongs there but is missing).
+    // Each is a reference only; validate it against the selection before trusting it:
+    // it must name a real data row + real column AND that cell must truly be blank in
+    // the source. Stored as a "rid|col" Set so render flags ONLY these red — every other
+    // blank is treated as intentionally empty and rendered neutral.
+    const keptCols = new Set(columns.map(c => c.letter));
+    const filledAt = (rid, col) => {
+      const row = rowByRid[rid];
+      return !!(row && row.cells.some(cell => cell.col === col && !isBlankValue(cell.value)));
+    };
+    const gaps = new Set();
+    (result.gaps || []).forEach(g => {
+      if (!g || typeof g.rid !== 'number' || !g.col) return;
+      if (!rowByRid[g.rid] || g.rid === headerRid) return;  // must be a real data row
+      if (!keptCols.has(g.col)) return;                     // must be a rendered column
+      if (filledAt(g.rid, g.col)) return;                   // only genuinely-blank cells
+      gaps.add(g.rid + '|' + g.col);
+    });
+
+    return { columns, hiddenCols, groups: keptGroups, suppressed, gaps, overall: clamp01(result.overall_confidence) };
+  }
+
+  // catch-all titles the model gives to columns it can't map to a real field
+  const DISCARD_FIELDS = new Set(['', 'unused', 'unmapped', 'unknown', 'other', 'na', 'none', 'blank', 'ignore', 'ignored', 'misc']);
+  function isDiscardableField(field) {
+    return DISCARD_FIELDS.has(String(field).toLowerCase().replace(/[\s_\-\/]/g, ''));
+  }
+
+  // True when a section label is a subtotal/grossing/summary line that must not
+  // become a standalone table. Backed by negation-keywords.js (loaded as a module
+  // that registers window.isNegatedLabel); falls back to a no-op if it hasn't
+  // loaded, so interpretation never breaks on a missing list.
+  function isNegatedGroupLabel(label) {
+    return typeof window.isNegatedLabel === 'function' ? window.isNegatedLabel(label) : false;
+  }
+
+  function liftRoom(row, fieldByLetter, expand, rowConf) {
+    const fields = {};
+    row.cells.forEach(cell => {
+      if (!fieldByLetter[cell.col]) return;
+      const raw = cell.value;
+      const full = (raw != null && expand[String(raw)] != null && expand[String(raw)] !== String(raw)) ? expand[String(raw)] : null;
+      fields[cell.col] = { value: raw, coord: cell.coord, expanded: full, num: (typeof cell.num === 'number') ? cell.num : null };
+    });
+    return { rid: row.rid, fields, source: row.cells[0] ? row.cells[0].coord : null, confidence: rowConf[row.rid] };
+  }
+
+  function coordExists(coord, payload) {
+    for (const row of payload.rows) for (const cell of row.cells) if (cell.coord === coord) return true;
+    return false;
+  }
+
+  function clamp01(n) {
+    n = Number(n);
+    return isFinite(n) ? Math.max(0, Math.min(1, n)) : null;
+  }
+
+  // ---- Stage C: render one section per queued block on the right ----
+  function renderInterpretation(results) {
+    clearCrosshair();
+    // keep the models around so the panel stays editable after first render
+    currentResults = results;
+    results.forEach(res => { if (!res.uid) res.uid = 'b' + (++blockUidSeq); });
+    const multiSheet = workbook && workbook.SheetNames && workbook.SheetNames.length > 1;
+
+    // group results by sheet, preserving order of first appearance
+    const sheetOrder = [];
+    const bySheet = {};
+    results.forEach(res => {
+      const key = res.sheet || '';
+      if (!bySheet[key]) { bySheet[key] = []; sheetOrder.push(key); }
+      bySheet[key].push(res);
+    });
+
+    const h = [];
+    h.push('<div class="rp-inner">');
+
+    sheetOrder.forEach(sheet => {
+      const group = bySheet[sheet];
+      // each sheet's divider + tables form one draggable section (reorderable when multi-sheet)
+      h.push('<div class="rp-sheet-section" data-sheet-group="' + escapeHtml(sheet) + '">');
+      if (multiSheet) {
+        // sheet divider — uses the exact Excel tab name as the break label
+        h.push('<div class="rp-sheet-divider" data-sheet-group="' + escapeHtml(sheet) + '">');
+        h.push('<span class="rp-sheet-drag" title="Drag to reorder this sheet">&#9776;</span>');
+        h.push('<span class="sheet-icon">&#9646;</span>');
+        h.push('<span class="sheet-name">' + escapeHtml(sheet || 'Sheet') + '</span>');
+        h.push('<span class="sheet-chevron" data-action="collapse-sheet">&#9660;</span>');
+        h.push('</div>');
+      }
+      h.push('<div class="rp-sheet-group" data-sheet-group="' + escapeHtml(sheet) + '">');
+      group.forEach(res => h.push(blockSectionHtml(res, multiSheet)));
+      h.push('</div>');
+      h.push('</div>');
+    });
+
+    h.push('</div>');
+    rightEl.innerHTML = h.join('');
+    sizeInterpretedWidth();   // apply the load-in width floor so the tables can't over-squish
+    // a fresh interpretation refreshes the standardized doc (if the user has built it)
+    updateConsolidateButton();
+    syncDerivedPanes();
+  }
+
+  // HTML for a single block: a header (number + range) and its grouped tables.
+  // multiSheet: whether to omit the sheet prefix (the divider already shows it).
+  // The markup is editable: double-click a value/title/label to change it, hover a
+  // row or column header for its delete handle, and use the ＋ controls to add. Every
+  // edit mutates res.model and re-renders this block (see rerenderBlock), so the
+  // per-column rollups recompute automatically.
+  function blockSectionHtml(res, multiSheet) {
+    // only show the sheet prefix when there's no divider above (single-sheet mode)
+    const where = (!multiSheet && res.sheet ? escapeHtml(res.sheet) + ' · ' : '') +
+                  escapeHtml(res.range.from) + ':' + escapeHtml(res.range.to);
+    const h = [];
+    h.push('<div class="rp-block" data-block-id="' + escapeHtml(res.uid) + '" data-sheet="' + escapeHtml(res.sheet || '') + '">');
+
+    h.push('<div class="rp-block-head">');
+    h.push('<span class="rp-block-num">' + escapeHtml(res.label) + '</span>');
+    h.push('<span class="rp-block-range">' + where + '</span>');
+    // add-column control (block-level: every group shares the same columns)
+    if (!res.error && res.model && res.model.groups && res.model.groups.length)
+      h.push('<button class="rp-addcol-btn" data-act="add-col" title="Add a column">&#65291; Col</button>');
+    h.push('</div>');
+
+    // this block's call failed while others may have succeeded — show it in place
+    if (res.error) {
+      h.push('<div class="rp-status error">' + escapeHtml(res.error) + '</div>');
+      h.push('</div>');
+      return h.join('');
+    }
+
+    const model = res.model;
+    const cols = model.columns;
+    if (!cols.length) {
+      // If everything here was a subtotal/grossing summary, say that instead of the
+      // generic "no columns" message — the selection simply held no standalone table.
+      h.push(suppressionNoticeHtml(model) ||
+        '<div class="rp-status">No columns. Use &#65291; Col above to add one.</div>');
+      h.push('</div>');
+      return h.join('');
+    }
+
+    model.groups.forEach((g, gi) => {
+      h.push('<div class="grp' + (g.collapsed ? ' collapsed' : '') + '" data-grp="' + gi + '">');
+      h.push('<div class="grp-head">');
+      if (g.inferred) {
+        h.push('<span class="grp-label" data-edit="grp-label">' + escapeHtml(g.label) + '</span>');
+        h.push('<span class="grp-inferred" title="No source cell carried this label; the model inferred it.">inferred</span>');
+      } else if (g.labelSource) {
+        h.push('<span class="grp-label" data-edit="grp-label" data-coord="' + g.labelSource + '">' + escapeHtml(g.label) + '</span>');
+      } else {
+        h.push('<span class="grp-label" data-edit="grp-label">' + escapeHtml(g.label) + '</span>');
+      }
+      h.push('<span class="grp-kind">' + escapeHtml(g.grouper) + '</span>');
+      h.push('<span class="grp-chevron">&#9660;</span>');
+      h.push('</div>');
+
+      h.push('<table class="rp-table"><thead><tr>');
+      cols.forEach(c => {
+        h.push('<th class="' + confClass(c.confidence) + '" data-conf="' + confAttr(c.confidence) + '">' +
+          '<span class="th-label" data-edit="title" data-col="' + escapeHtml(c.letter) + '">' + escapeHtml(c.field) + '</span>' +
+          '<button class="rp-del-col" data-act="del-col" data-col="' + escapeHtml(c.letter) + '" title="Delete column">&times;</button>' +
+          '</th>');
+      });
+      h.push('<th class="rp-ctrl"></th>');           // trailing control column
+      h.push('</tr></thead><tbody>');
+
+      if (!g.rooms.length) {
+        h.push('<tr><td class="rp-emptyrow" colspan="' + (cols.length + 1) + '">No rows in this group.</td></tr>');
+      }
+      g.rooms.forEach(room => {
+        h.push('<tr data-rid="' + escapeHtml(String(room.rid)) + '" data-conf="' + confAttr(room.confidence) + '">');
+        cols.forEach(c => {
+          const cell = room.fields[c.letter];
+          const colAttr = ' data-col="' + escapeHtml(c.letter) + '"';
+          const valSpan = '<span class="cell-val" data-edit="cell" data-col="' + escapeHtml(c.letter) + '">';
+          // every empty cell — including one whose only content is a dash placeholder
+          // ("-", "–", "—") — is treated as missing. Original-data blanks stay red so a
+          // gap never reads as filled; cells in user-added rows/columns render neutral.
+          if (isMissingCell(cell)) {
+            const neutral = room.added || c.added || (cell && cell.edited);
+            const isGap = model.gaps && model.gaps.has(room.rid + '|' + c.letter);
+            const coordAttr = (cell && cell.coord) ? ' data-coord="' + cell.coord + '"' : '';
+            const cls = neutral ? 'rp-empty-cell' : 'conf-missing';
+            const title = neutral ? 'empty — double-click to edit'
+              : (isGap ? 'likely left empty by accident — double-click to fill' : 'missing value — double-click to fill');
+            h.push('<td class="' + cls + '"' + colAttr + coordAttr + ' title="' + title + '">' + valSpan + '</span></td>');
+            return;
+          }
+          // a user-edited value is authoritative (no tint); otherwise a cell is only as
+          // trustworthy as the weaker of its column and row confidence signals
+          const edited = cell.edited;
+          const conf = edited ? null : combineConf(c.confidence, room.confidence);
+          let inner = valSpan + escapeHtml(String(cell.expanded != null ? cell.expanded : cell.value)) + '</span>';
+          if (cell.expanded != null) inner += '<span class="rp-raw">was &ldquo;' + escapeHtml(String(cell.value)) + '&rdquo;</span>';
+          const coordAttr = cell.coord ? ' data-coord="' + cell.coord + '"' : '';
+          const titleAttr = cell.coord ? ' title="' + cell.coord + '"' : '';
+          h.push('<td class="' + confClass(conf) + (edited ? ' cell-edited' : '') + '"' + colAttr + coordAttr +
+            ' data-conf="' + confAttr(conf) + '"' + titleAttr + '>' + inner + '</td>');
+        });
+        h.push('<td class="rp-ctrl"><button class="rp-del-row" data-act="del-row" title="Delete row">&times;</button></td>');
+        h.push('</tr>');
+      });
+      h.push('</tbody>');
+
+      // automatic per-column rollup for this group (sums + blank/filled counts)
+      const agg = aggregateColumns(g.rooms, cols);
+      h.push('<tfoot><tr class="agg-row">');
+      cols.forEach(c => h.push(aggCell(agg[c.letter])));
+      h.push('<td class="agg rp-ctrl"></td>');
+      h.push('</tr></tfoot></table>');
+      h.push('<div class="rp-addrow" data-act="add-row" data-grp="' + gi + '" title="Add a row">&#65291; Add row</div>');
+      h.push('</div>');   // .grp
+    });
+
+    h.push(suppressionNoticeHtml(model));   // note any subtotal/grossing sections that were skipped
+    h.push('</div>');
+    return h.join('');
+  }
+
+  // ---- targeted re-render: rebuild just one block's DOM from its (mutated) model ----
+  // Event handlers are delegated on rightEl, so swapping the node needs no re-binding.
+  function rerenderBlock(uid) {
+    const res = findRes(uid);
+    const node = rightEl.querySelector('.rp-block[data-block-id="' + uid + '"]');
+    if (!res || !node) return;
+    const multiSheet = workbook && workbook.SheetNames && workbook.SheetNames.length > 1;
+    node.outerHTML = blockSectionHtml(res, multiSheet);
+    sizeInterpretedWidth();
+    // an edit in pane A (or one written back from pane B) keeps the standardized doc + blocks in sync
+    syncDerivedPanes();
+    updateConsolidateButton();
+  }
+
+  function findRes(uid) { return currentResults && currentResults.find(r => r.uid === uid); }
+  function blockUidOf(el) { const b = el.closest && el.closest('.rp-block'); return b ? b.dataset.blockId : null; }
+
+  // ---- in-place edit of a value / column title / group label (double-click) ----
+  function beginEdit(el) {
+    if (editing || !el) return;
+    editing = { el, kind: el.dataset.edit, orig: el.textContent };
+    el.setAttribute('contenteditable', 'true');
+    el.classList.add('editing');
+    el.focus();
+    const r = document.createRange(); r.selectNodeContents(el);
+    const s = window.getSelection(); s.removeAllRanges(); s.addRange(r);
+  }
+
+  function commitEdit(cancel) {
+    if (!editing) return;
+    const { el, kind, orig } = editing;
+    editing = null;
+    el.removeAttribute('contenteditable');
+    el.classList.remove('editing');
+    if (cancel) { el.textContent = orig; return; }
+    applyEdit(el, kind, el.textContent.replace(/\s+/g, ' ').trim());
+  }
+
+  function applyEdit(el, kind, text) {
+    // a pane-B (consolidated) edit writes back into the model, not via .rp-block lookup
+    if (kind === 'cons-cell' || kind === 'cons-dept') { applyConsolidatedEdit(el, kind, text); return; }
+    const uid = blockUidOf(el);
+    const res = findRes(uid);
+    if (!res) return;
+    const model = res.model;
+    if (kind === 'title') {
+      const col = model.columns.find(c => c.letter === el.dataset.col);
+      if (!col) return;
+      col.field = text || col.field;       // keep the old title if cleared to nothing
+      col.confidence = 1; col.edited = true;
+    } else if (kind === 'grp-label') {
+      const g = model.groups[+el.closest('.grp').dataset.grp];
+      if (!g) return;
+      g.label = text || '(unlabeled)';
+      g.inferred = false; g.labelSource = null;   // now a user-set label, not from a cell
+    } else if (kind === 'cell') {
+      const g = model.groups[+el.closest('.grp').dataset.grp];
+      const tr = el.closest('tr');
+      if (!g || !tr) return;
+      const room = g.rooms.find(r => String(r.rid) === tr.dataset.rid);
+      if (!room) return;
+      setCellValue(room, el.dataset.col, text);
+    }
+    rerenderBlock(uid);
+  }
+
+  // Write a typed value onto a room's cell, deriving the numeric value (so the rollup
+  // can sum it) when the text is a plain number, and clearing any abbreviation overlay.
+  function setCellValue(room, letter, text) {
+    const v = text.trim();
+    const numStr = v.replace(/,/g, '');
+    const num = (v !== '' && /^-?(\d+\.?\d*|\.\d+)$/.test(numStr)) ? Number(numStr) : null;
+    let f = room.fields[letter];
+    if (!f) f = room.fields[letter] = { value: v, coord: null, expanded: null, num };
+    else { f.value = v; f.num = num; f.expanded = null; }
+    f.edited = true;
+  }
+
+  // ---- structural edits: add / delete rows and columns ----
+  function addColumn(uid) {
+    const res = findRes(uid); if (!res) return;
+    res.model.columns.push({ letter: '#' + (++synthSeq), field: 'new column', confidence: null, added: true });
+    rerenderBlock(uid);
+  }
+  function addRow(uid, gi) {
+    const res = findRes(uid); if (!res) return;
+    const g = res.model.groups[gi]; if (!g) return;
+    g.rooms.push({ rid: 'r#' + (++synthSeq), fields: {}, source: null, confidence: null, added: true });
+    rerenderBlock(uid);
+  }
+  function deleteColumn(uid, letter) {
+    const res = findRes(uid); if (!res) return;
+    res.model.columns = res.model.columns.filter(c => c.letter !== letter);
+    res.model.groups.forEach(g => g.rooms.forEach(r => { delete r.fields[letter]; }));
+    rerenderBlock(uid);
+  }
+  function deleteRow(uid, gi, rid) {
+    const res = findRes(uid); if (!res) return;
+    const g = res.model.groups[gi]; if (!g) return;
+    g.rooms = g.rooms.filter(r => String(r.rid) !== String(rid));
+    rerenderBlock(uid);
+  }
+
+  // A small footnote listing sections that were dropped as subtotal/grossing
+  // summaries (per negation-keywords.js) so the omission is visible, not silent.
+  function suppressionNoticeHtml(model) {
+    if (!model.suppressed || !model.suppressed.length) return '';
+    const names = model.suppressed.map(s => '&ldquo;' + escapeHtml(s.label) + '&rdquo;').join(', ');
+    const n = model.suppressed.length;
+    return '<div class="rp-suppressed" title="Edit negation-keywords.js to change which labels are skipped.">' +
+      'Skipped ' + n + ' summary section' + (n > 1 ? 's' : '') +
+      ' (subtotal / grossing — not a standalone table): ' + names + '.</div>';
+  }
+
+  // ---- automatic per-column rollups (computed in code, never by the model) ----
+  function aggregateColumns(rooms, cols) {
+    const agg = {};
+    cols.forEach(c => { agg[c.letter] = { numeric: false, sum: 0, numCount: 0, filled: 0, blank: 0 }; });
+    rooms.forEach(room => {
+      cols.forEach(c => {
+        const a = agg[c.letter];
+        const cell = room.fields[c.letter];
+        if (isMissingCell(cell)) { a.blank++; return; }
+        a.filled++;
+        if (cell.num != null && isFinite(cell.num)) { a.sum += cell.num; a.numCount++; }
+      });
+    });
+    cols.forEach(c => { agg[c.letter].numeric = agg[c.letter].numCount > 0; });
+    return agg;
+  }
+
+  function aggCell(a) {
+    if (!a) return '<td class="agg"></td>';
+    const main = a.numeric ? fmtNum(a.sum) : (a.filled + ' filled');
+    return '<td class="agg"><span class="agg-main">' + main + '</span></td>';
+  }
+
+  function fmtNum(n) {
+    return Number(n).toLocaleString(undefined, { maximumFractionDigits: 2 });
+  }
+
+  // =====================================================================
+  // Right-most pane: ONE standardized program document.
+  //
+  // The interpreter panel (pane A) is for review + correction. When the user
+  // is happy, the divider2 arrow consolidates EVERY interpreted block/sheet
+  // into a single, flat, standardized table built from the *interpreted* data
+  // (currentResults) — never the original sheet. The schema is fixed and
+  // export-ready (ID · Department · [Zone] · Room Name · Qty · Area · Total ·
+  // extras), with numeric areas, a unique per-department ID, and one row per
+  // room, so it can be downloaded to xlsx/csv and imported into Revit or Rhino
+  // to drive a plan (the messy originals this tool ingests rarely are).
+  //
+  // It is two-way bound: editing a cell here writes straight back into the
+  // interpreted model and re-renders pane A (see applyConsolidatedEdit), and
+  // any edit in pane A rebuilds this table (see rerenderBlock) — so the two
+  // views never drift. The original document on the left stays static.
+  // =====================================================================
+
+  // Map a model-inferred snake_case column field to a standardized role. Order
+  // matters: "total" is tested before "area" because e.g. "total_nsf" contains
+  // an area token too.
+  function consRole(field) {
+    // Tokenize snake_case / spaced fields first, so e.g. "net_sf_per_unit" yields the
+    // token "sf" (a bare \bsf\b never matches between underscores). Order matters: a
+    // "total_*" field is a total even though it also carries an area token, and strong
+    // quantity words win over the weak "no/number/unit" fallback.
+    const f = String(field == null ? '' : field).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    const has = re => re.test(f);
+    if (has(/\b(total|sum|subtotal|dgsf|extended|extension)\b/)) return 'total';
+    if (has(/\b(area|nsf|nasf|asf|gsf|sf|sqft|sq|square)\b/)) return 'area';
+    if (has(/\b(qty|quantity|count)\b/)) return 'qty';                          // strong quantity
+    if (has(/\b(room|space|name|description|descr|desc|title|type|program)\b/)) return 'name';
+    if (has(/\b(no|nos|number|unit|units|ct)\b/)) return 'qty';                 // weak quantity fallback
+    if (has(/\b(department|dept|division)\b/)) return 'dept';
+    if (has(/\b(zone|level|floor|story|storey)\b/)) return 'zone';
+    return 'other';
+  }
+
+  function deptPrefix(label) {
+    const s = String(label == null ? '' : label).toUpperCase().replace(/[^A-Z0-9]/g, '');
+    return s ? s.slice(0, 3) : 'RM';
+  }
+  function titleCaseField(s) {
+    return String(s == null ? '' : s).replace(/[_\-]+/g, ' ').replace(/\s+/g, ' ').trim()
+      .replace(/\b\w/g, m => m.toUpperCase());
+  }
+  // numeric value of a lifted cell (uses the model's num, else parses the text)
+  function consNum(cell) {
+    if (!cell) return null;
+    if (typeof cell.num === 'number' && isFinite(cell.num)) return cell.num;
+    if (cell.value == null) return null;
+    const s = String(cell.value).replace(/,/g, '').trim();
+    if (s === '' || !/^-?(\d+\.?\d*|\.\d+)$/.test(s)) return null;
+    return Number(s);
+  }
+  // display text of a lifted cell (prefers the abbreviation spell-out)
+  function consText(cell) {
+    if (isMissingCell(cell)) return '';
+    return String(cell.expanded != null ? cell.expanded : cell.value);
+  }
+
+  // Flatten currentResults into standardized rows. Each row remembers its origin
+  // (uid · group · rid · the model column letter behind each editable field) so an
+  // edit here can be written straight back into the interpreted model.
+  function buildConsolidated() {
+    const rows = [];
+    const extraOrder = [];          // standardized extra-column labels, first-seen order
+    let hasZone = false;
+
+    (currentResults || []).forEach(res => {
+      if (res.error || !res.model || !res.model.groups) return;
+      const model = res.model;
+      const roleLetter = {};        // role -> first column letter that fills it
+      const extras = [];            // {label, letter} for unmapped ("other") columns
+      (model.columns || []).forEach(c => {
+        const role = consRole(c.field);
+        if (role === 'dept') return;                       // department becomes a column from the group label
+        if (role === 'other') extras.push({ label: titleCaseField(c.field), letter: c.letter });
+        else if (!roleLetter[role]) roleLetter[role] = c.letter;
+      });
+      if (roleLetter.zone) hasZone = true;
+      extras.forEach(x => { if (!extraOrder.includes(x.label)) extraOrder.push(x.label); });
+
+      model.groups.forEach((g, gi) => {
+        (g.rooms || []).forEach(room => {
+          const get = role => roleLetter[role] ? room.fields[roleLetter[role]] : null;
+          const nameCell = get('name'), zoneCell = get('zone');
+          const areaCell = get('area'), totalCell = get('total'), qtyCell = get('qty');
+          const qtyNum = consNum(qtyCell), areaNum = consNum(areaCell), lumpTotal = consNum(totalCell);
+
+          // EXPLODE: emit one standardized row per unit, so the program lists every
+          // physical room individually and quantity never reads more than 1. A room of
+          // qty 6 becomes 6 rows, each tagged "(k of 6)" (capped to guard a runaway count).
+          let n = 1;
+          if (qtyNum != null && Number.isInteger(qtyNum) && qtyNum >= 1) n = Math.min(qtyNum, 1000);
+
+          // Per-unit area + per-row total. Clean case: area is already per unit, so each
+          // row's total is that area. If only a lump total is given, split it evenly across
+          // the units so the grand total is preserved after exploding.
+          const perUnitArea = areaNum;
+          let rowTotal = null;
+          if (perUnitArea != null) rowTotal = perUnitArea;
+          else if (lumpTotal != null) rowTotal = lumpTotal / n;
+
+          const extraVals = {};
+          extras.forEach(x => { extraVals[x.label] = { cell: room.fields[x.letter], letter: x.letter }; });
+
+          for (let k = 1; k <= n; k++) {
+            rows.push({
+              uid: res.uid, grp: gi, rid: room.rid, department: g.label,
+              // stable identity of one exploded instance — links a standardized row to its
+              // program block (pane C) so the doc can grey placed rows and re-render in sync
+              key: res.uid + '|' + gi + '|' + room.rid + '|' + k,
+              name:  { cell: nameCell, letter: roleLetter.name || null, k: k, n: n },
+              zone:  { cell: zoneCell, letter: roleLetter.zone || null },
+              area:  { cell: areaCell, letter: roleLetter.area || null, num: perUnitArea },
+              total: { num: rowTotal, derived: true },
+              extras: extraVals
+            });
+          }
+        });
+      });
+    });
+
+    // standardized per-department IDs, assigned in display order (e.g. EME-001)
+    const seq = {};
+    rows.forEach(r => {
+      const p = deptPrefix(r.department);
+      seq[p] = (seq[p] || 0) + 1;
+      r.id = p + '-' + String(seq[p]).padStart(3, '0');
+    });
+
+    return { rows, extraOrder, hasZone };
+  }
+
+  function consColumns(data) {
+    const cols = [
+      { key: 'id', label: 'ID' },
+      { key: 'department', label: 'Department' },
+    ];
+    if (data.hasZone) cols.push({ key: 'zone', label: 'Zone / Level' });
+    cols.push({ key: 'name', label: 'Room Name' });
+    cols.push({ key: 'qty', label: 'Qty', numeric: true });
+    cols.push({ key: 'area', label: 'Area (SF)', numeric: true });
+    cols.push({ key: 'total', label: 'Total (SF)', numeric: true });
+    data.extraOrder.forEach(lbl => cols.push({ key: 'extra:' + lbl, label: lbl }));
+    return cols;
+  }
+
+  // ---- render the standardized table into the right-most pane ----
+  function renderConsolidated() {
+    const data = buildConsolidated();
+    if (!data.rows.length) {
+      rightBMessage('Nothing to consolidate yet.\nInterpret a sheet, review/correct it in the middle panel, then click the → arrow on this divider.');
+      return;
+    }
+    const cols = consColumns(data);
+    const h = [];
+    h.push('<div class="cons-wrap">');
+    h.push('<div class="cons-head">');
+    h.push('<span class="cons-title">Standardized Program</span>');
+    h.push('<span class="cons-sub">' + data.rows.length + ' rooms · from interpreted data</span>');
+    h.push('<button class="cons-export" data-cons-export="xlsx" title="Download .xlsx (Excel / Revit / Rhino)">&#8595; XLSX</button>');
+    h.push('<button class="cons-export" data-cons-export="csv" title="Download .csv">&#8595; CSV</button>');
+    h.push('</div>');
+
+    h.push('<table class="cons-table"><thead><tr>');
+    cols.forEach(c => h.push('<th class="' + (c.numeric ? 'cons-num' : '') + '">' + escapeHtml(c.label) + '</th>'));
+    h.push('</tr></thead><tbody>');
+
+    let totalArea = 0, anyArea = false;
+    data.rows.forEach(r => {
+      if (r.total.num != null) { totalArea += r.total.num; anyArea = true; }
+      // a row already drawn as a program block (pane C) is greyed out here; an un-placed row is
+      // draggable into pane C to visualize it (see the rightBEl dragstart / rightCEl drop wiring)
+      const placed = vizPlaced.has(r.key);
+      const cls = placed ? ' class="cons-row-placed"' : (consolidatedActive ? ' class="cons-row-draggable"' : '');
+      const drag = (!placed && consolidatedActive) ? ' draggable="true"' : '';
+      h.push('<tr data-uid="' + escapeHtml(r.uid) + '" data-grp="' + r.grp + '" data-rid="' +
+        escapeHtml(String(r.rid)) + '" data-key="' + escapeHtml(r.key) + '"' + cls + drag + '>');
+      cols.forEach(c => h.push(consCellHtml(r, c)));
+      h.push('</tr>');
+    });
+    h.push('</tbody>');
+
+    // standardized footer: room count + total area
+    h.push('<tfoot><tr class="cons-foot">');
+    cols.forEach((c, i) => {
+      if (i === 0) h.push('<td>' + data.rows.length + ' rms</td>');
+      else if (c.key === 'department') h.push('<td>TOTAL</td>');
+      else if (c.key === 'total') h.push('<td class="cons-num">' + (anyArea ? fmtNum(totalArea) : '') + '</td>');
+      else h.push('<td class="' + (c.numeric ? 'cons-num' : '') + '"></td>');
+    });
+    h.push('</tr></tfoot></table></div>');
+
+    rightBEl.innerHTML = h.join('');
+    // re-apply the blue (active) + green (area-changed) flags — pane A is already rendered by the
+    // time we run here, so this restores them on both panes after either is rebuilt
+    applyVizHighlights();
+  }
+
+  // one standardized cell. Editable cells map back to a model column letter; ID and
+  // Total are read-only (Total is calculated = Qty × Area, or the lifted total).
+  function consCellHtml(r, c) {
+    if (c.key === 'id') return '<td class="cons-id">' + escapeHtml(r.id) + '</td>';
+    // department label is repeated on every row (editing any one renames the whole group)
+    if (c.key === 'department')
+      return '<td class="cons-dept"><span class="cons-edit" data-edit="cons-dept">' + escapeHtml(r.department) + '</span></td>';
+    // the per-instance designation lives in the Qty column: "k of N" (just "1" for a lone room)
+    if (c.key === 'qty') return '<td class="cons-qty-one">' + escapeHtml(consQtyLabel(r)) + '</td>';
+    if (c.key === 'total') {
+      const txt = r.total.num != null ? fmtNum(r.total.num) : '';
+      return '<td class="cons-derived cons-num"' + (txt ? ' title="standardized total (per unit)"' : '') + '>' + escapeHtml(txt) + '</td>';
+    }
+    // editable value cells — they write back to the single underlying model room, so an
+    // edit on any one exploded instance updates all of them on the next rebuild.
+    let field, numeric = false;
+    if (c.key === 'name') field = r.name;
+    else if (c.key === 'zone') field = r.zone;
+    else if (c.key === 'area') { field = r.area; numeric = true; }
+    else field = r.extras[c.label];                                          // extra:<label>
+    const numCls = numeric ? ' cons-num' : '';
+    if (!field || !field.letter) return '<td class="cons-cell-empty' + numCls + '"></td>';
+    const missing = isMissingCell(field.cell);
+    const disp = numeric ? (field.num != null ? fmtNum(field.num) : consText(field.cell)) : consText(field.cell);
+    return '<td class="cons-cell' + (missing ? ' cons-cell-blank' : '') + numCls + '" data-col="' + escapeHtml(field.letter) + '">' +
+      '<span class="cons-edit" data-edit="cons-cell" data-col="' + escapeHtml(field.letter) + '">' + escapeHtml(String(disp)) + '</span></td>';
+  }
+  // "k of N" (or "1") — the per-instance designation shown in the Qty column
+  function consQtyLabel(r) { return (r.name.n > 1) ? (r.name.k + ' of ' + r.name.n) : '1'; }
+
+  // ---- write a pane-B edit straight back into the interpreted model ----
+  function applyConsolidatedEdit(el, kind, text) {
+    const tr = el.closest('tr');
+    if (!tr) return;
+    const res = findRes(tr.dataset.uid);
+    if (!res) return;
+    const g = res.model.groups[+tr.dataset.grp];
+    if (!g) return;
+    if (kind === 'cons-dept') {
+      g.label = text || '(unlabeled)';
+      g.inferred = false; g.labelSource = null;        // now a user-set label, like editing it in pane A
+    } else {
+      const letter = el.dataset.col;
+      const room = g.rooms.find(r => String(r.rid) === String(tr.dataset.rid));
+      if (!letter || !room) return;
+      setCellValue(room, letter, text);                // same write path as a pane-A cell edit
+    }
+    rerenderBlock(res.uid);   // refreshes pane A; rerenderBlock also rebuilds pane B when active
+  }
+
+  // ---- export the standardized doc (xlsx via SheetJS, or csv) ----
+  function consExportValue(r, c) {
+    if (c.key === 'id') return r.id;
+    if (c.key === 'department') return r.department || '';     // filled on every row for export
+    if (c.key === 'total') return r.total.num != null ? r.total.num : '';
+    if (c.key === 'qty') return consQtyLabel(r);                // exploded: "k of N" per unit
+    if (c.key === 'area') return r.area.num != null ? r.area.num : consText(r.area.cell);
+    if (c.key === 'name') return consText(r.name.cell);
+    if (c.key === 'zone') return consText(r.zone.cell);
+    if (c.key.indexOf('extra:') === 0) { const e = r.extras[c.label]; return e ? consText(e.cell) : ''; }
+    return '';
+  }
+  function exportConsolidated(kind) {
+    const data = buildConsolidated();
+    if (!data.rows.length) return;
+    const cols = consColumns(data);
+    const aoa = [cols.map(c => c.label)];
+    data.rows.forEach(r => aoa.push(cols.map(c => consExportValue(r, c))));
+    const ws = XLSX.utils.aoa_to_sheet(aoa);
+    if (kind === 'csv') {
+      const csv = XLSX.utils.sheet_to_csv(ws);
+      downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8' }), 'standardized-program.csv');
+    } else {
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'Program');
+      XLSX.writeFile(wb, 'standardized-program.xlsx');       // SheetJS triggers the download
+    }
+  }
+  function downloadBlob(blob, name) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  // ---- consolidate button: build pane B and reveal it ----
+  function consolidate() {
+    if (interpretBusy) return;
+    consolidatedActive = true;
+    renderConsolidated();
+    openPaneB();
+    updateConsolidateButton();
+    updateVisualizeButton();   // the standardized doc now exists → the ✦ star goes live
+  }
+  function updateConsolidateButton() {
+    if (!consolidateBtn) return;
+    const any = (currentResults || []).some(r =>
+      !r.error && r.model && r.model.groups && r.model.groups.some(g => g.rooms && g.rooms.length));
+    consolidateBtn.disabled = interpretBusy || !any;
+    consolidateBtn.classList.toggle('ready', any && !interpretBusy && !consolidatedActive);
+    consolidateBtn.title = any
+      ? 'Build one standardized Excel document from your interpreted data'
+      : 'Interpret some data first, then consolidate it into one standardized document here';
+    updateVisualizeButton();   // keep the ✦ star's enabled/ready state in lockstep
+  }
+  // open the standardized pane to a comfortable width if it's sitting near its minimum.
+  // Reserve divider3 + pane C so pane B only claims part of the pane-A/pane-B sub-region.
+  function openPaneB() {
+    maximizedPanel = null;
+    const subLeft = leftEl.getBoundingClientRect().right + divEl.offsetWidth;   // pane A's left edge
+    const subRight = appEl.getBoundingClientRect().right - div3El.offsetWidth - rightCEl.offsetWidth;
+    const subWidth = subRight - subLeft;                                        // pane A + div2 + pane B
+    const want = Math.min(Math.max(360, Math.round(subWidth * 0.5)), Math.max(MIN_PANE, subWidth - 160));
+    if (want > rightBEl.getBoundingClientRect().width + 20) {
+      rightBEl.style.transition = 'flex .18s ease';
+      rightBEl.style.flex = '0 0 ' + want + 'px';
+      setTimeout(() => { rightBEl.style.transition = ''; }, 220);
+    }
+  }
+  function rightBMessage(msg) {
+    rightBEl.innerHTML = '<div class="rp-empty">' + escapeHtml(msg) + '</div>';
+  }
+
+  consolidateBtn.addEventListener('mousedown', e => { e.stopPropagation(); });  // don't start a divider2 drag
+  consolidateBtn.addEventListener('click', e => { e.preventDefault(); consolidate(); });
+
+  // =====================================================================
+  // Right-most pane (C): visualize the standardized program as draggable,
+  // color-coded room blocks. The ✦ star on divider3 is only live once the
+  // standardized doc exists; clicking it spawns one block per standardized
+  // row (already exploded — one physical room each), ordered exactly like
+  // the doc, grouped + colored by department, left-aligned, then free to
+  // drag around the canvas. Block size encodes the room's area, so the data
+  // reads spatially. Re-clicking the star re-lays-out from the current data.
+  // =====================================================================
+
+  // a soft, distinguishable palette; departments take colors in first-seen order
+  const VIZ_PALETTE = [
+    '#217346', '#2f6db5', '#b5642f', '#7d4fb5',
+    '#b52f6d', '#1f9aa8', '#8a9a2f', '#c0492f'
+  ];
+
+  function rightCMessage(msg) {
+    rightCEl.innerHTML = '<div class="rp-empty">' + escapeHtml(msg) + '</div>';
+  }
+
+  function updateVisualizeButton() {
+    if (!visualizeBtn) return;
+    visualizeBtn.disabled = !consolidatedActive;
+    visualizeBtn.classList.toggle('ready', consolidatedActive && !visualizeActive);
+    visualizeBtn.title = consolidatedActive
+      ? 'Visualize the standardized program as draggable room blocks'
+      : 'Build the standardized program first, then visualize it here';
+  }
+
+  // assign one palette color per department, in first-seen (doc) order — shared by the blocks
+  // and the legend so a department reads the same color in both
+  function vizDeptColors(rows) {
+    const m = {}; let di = 0;
+    rows.forEach(r => { if (!(r.department in m)) m[r.department] = VIZ_PALETTE[di++ % VIZ_PALETTE.length]; });
+    return m;
+  }
+  // area → block width, so bigger rooms read as wider blocks (left-aligned for easy comparison)
+  const VIZ_H = 38;   // default block height at spawn (matches the flat-rectangle CSS)
+  function vizWidthFor(areaNum, maxArea) {
+    const MINW = 78, MAXW = 230;
+    return (areaNum == null || maxArea <= 0) ? MINW : Math.round(MINW + (areaNum / maxArea) * (MAXW - MINW));
+  }
+
+  // Render the program blocks from vizPlaced (which rows are placed + where). Built from the same
+  // standardized rows the doc uses, so a block always inherits live room data. Keys in vizPlaced
+  // that no longer exist in the data (row deleted upstream) are pruned. Positions are preserved
+  // across re-renders, so edits elsewhere never disturb the user's arrangement.
+  function renderVisualize() {
+    const data = buildConsolidated();
+    if (!data.rows.length) {
+      rightCMessage('Nothing to visualize yet.\nBuild the standardized program (← star’s neighbour), then click ✦.');
+      return;
+    }
+    const byKey = new Map(data.rows.map(r => [r.key, r]));
+    [...vizPlaced.keys()].forEach(k => { if (!byKey.has(k)) vizPlaced.delete(k); });  // prune stale
+    if (vizActiveKey && !byKey.has(vizActiveKey)) vizActiveKey = null;                // active block gone
+    const liveSrc = new Set([...byKey.keys()].map(vizSrc));
+    [...vizAreaChanged].forEach(s => { if (!liveSrc.has(s)) vizAreaChanged.delete(s); });  // prune stale
+
+    const deptColor = vizDeptColors(data.rows);
+    let maxArea = 0;
+    data.rows.forEach(r => { const a = r.area && r.area.num; if (a != null && a > maxArea) maxArea = a; });
+
+    const h = [];
+    h.push('<div class="viz-canvas">');
+    h.push('<div class="viz-head">');
+    h.push('<span class="viz-title">Program Blocks</span>');
+    h.push('<span class="viz-sub">' + vizPlaced.size + ' of ' + data.rows.length + ' placed · drag to arrange</span>');
+    h.push('</div>');
+    // department legend (color key), since the free-form canvas has no inline group labels
+    h.push('<div class="viz-legend">');
+    Object.keys(deptColor).forEach(d => {
+      h.push('<span class="viz-leg"><span class="viz-swatch" style="background:' + deptColor[d] +
+        '"></span>' + escapeHtml(d || '(unlabeled)') + '</span>');
+    });
+    h.push('</div>');
+
+    h.push('<div class="viz-stage">');
+    // draw blocks in placement order (Map preserves insertion); each inherits its row's live data
+    vizPlaced.forEach((pos, key) => {
+      const r = byKey.get(key);
+      if (!r) return;
+      const color = deptColor[r.department];
+      const areaNum = r.area && r.area.num;
+      // width encodes area by default; a hand-resized block carries its own w/h (shape persists)
+      const w = (pos.w != null) ? Math.round(pos.w) : vizWidthFor(areaNum, maxArea);
+      const hStyle = (pos.h != null) ? ('height:' + Math.round(pos.h) + 'px;') : '';
+      const name = consText(r.name.cell) || '(unnamed)';
+      const areaTxt = areaNum != null ? fmtNum(areaNum) + ' SF' : '— SF';
+      const extraCls = (vizAreaChanged.has(vizSrc(key)) ? ' viz-changed' : '') + (pos.locked ? ' area-locked' : '');
+      h.push('<div class="viz-rect' + extraCls + '" data-key="' + escapeHtml(key) +
+        '" style="left:' + Math.round(pos.x) + 'px;top:' + Math.round(pos.y) + 'px;width:' + w + 'px;' + hStyle +
+        'background:' + color + '26;border-color:' + color + '" title="' +
+        escapeHtml((r.department || '(unlabeled)') + ' — ' + name + ' (' + r.id + ' · ' + areaTxt + ')  ·  double-click to reshape') + '">' +
+        '<button class="viz-del" data-viz-del title="Remove this block (un-greys its row)">&#215;</button>' +
+        '<button class="viz-lock" data-viz-lock title="Lock area — reshape while keeping the same footprint">' +
+          (pos.locked ? '&#128274;' : '&#128275;') + '</button>' +
+        '<div class="viz-rect-name">' + escapeHtml(name) + '</div>' +
+        '<div class="viz-rect-meta">' + escapeHtml(r.id + ' · ' + areaTxt) + '</div>' +
+        '<span class="viz-h" data-viz-handle="n"></span><span class="viz-h" data-viz-handle="s"></span>' +
+        '<span class="viz-h" data-viz-handle="e"></span><span class="viz-h" data-viz-handle="w"></span>' +
+        '<span class="viz-h" data-viz-handle="ne"></span><span class="viz-h" data-viz-handle="nw"></span>' +
+        '<span class="viz-h" data-viz-handle="se"></span><span class="viz-h" data-viz-handle="sw"></span>' +
+        '</div>');
+    });
+    h.push('<div class="viz-guide viz-guide-v" hidden></div><div class="viz-guide viz-guide-h" hidden></div>');
+    h.push('</div></div>');
+    rightCEl.innerHTML = h.join('');
+    sizeVizStage();
+  }
+
+  // grow the drag surface to comfortably contain the lowest/right-most block
+  function sizeVizStage() {
+    const stage = rightCEl.querySelector('.viz-stage');
+    if (!stage) return;
+    let maxB = 240, maxR = 200;
+    stage.querySelectorAll('.viz-rect').forEach(el => {
+      maxB = Math.max(maxB, (parseFloat(el.style.top) || 0) + el.offsetHeight + 24);
+      maxR = Math.max(maxR, (parseFloat(el.style.left) || 0) + el.offsetWidth + 24);
+    });
+    stage.style.height = Math.round(maxB) + 'px';
+    stage.style.minWidth = Math.round(maxR) + 'px';
+  }
+
+  // compute the ordered, grouped, left-aligned stack positions for every current row (the layout
+  // the ✦ star spawns); returns a Map key -> {x, y}
+  function vizStackPositions(rows) {
+    const PAD_X = 14, PAD_TOP = 12, ROW_H = 38, ROW_GAP = 8, GRP_GAP = 14;
+    const pos = new Map();
+    let y = PAD_TOP, lastDept = null;
+    rows.forEach(r => {
+      if (r.department !== lastDept) { if (lastDept !== null) y += GRP_GAP; lastDept = r.department; }
+      pos.set(r.key, { x: PAD_X, y: y });
+      y += ROW_H + ROW_GAP;
+    });
+    return pos;
+  }
+
+  // a pane's *intended* fixed width — its inline flex-basis if set (correct even mid-transition),
+  // else its measured width. Pane A is the flex-grow pane and has no fixed basis, so we never
+  // read it here: we derive its width as the leftover, which keeps this overflow-proof.
+  function paneBasisWidth(el) {
+    const m = (el.style.flex || el.style.flexBasis || '').match(/(\d+(?:\.\d+)?)px/);
+    return m ? parseFloat(m[1]) : el.getBoundingClientRect().width;
+  }
+
+  // Open pane C to a comfortable width when the blocks are first spawned. Set pane C and the
+  // left pane to fixed bases and let pane A (flex-grow) take the leftover; clamp so pane A and
+  // the left pane each keep their minimum — so the four panes can never overflow the window.
+  function openPaneC() {
+    maximizedPanel = null;
+    const TARGET = 290;                                     // enough to show the widest block + margin
+    const curC = rightCEl.getBoundingClientRect().width;
+    if (curC >= TARGET - 10) return;
+
+    const appW = appEl.getBoundingClientRect().width;
+    const dividers = divEl.offsetWidth + div2El.offsetWidth + div3El.offsetWidth;
+    const paneB = paneBasisWidth(rightBEl);                 // intended width, stable mid-transition
+    // largest pane C can be while pane A and the left pane each keep MIN_PANE
+    const cMax = appW - dividers - paneB - MIN_PANE - MIN_PANE;
+    const target = Math.min(TARGET, cMax);
+    if (target <= curC + 10) return;
+
+    // keep the left pane as wide as possible while pane A still clears its minimum
+    const leftMax = appW - dividers - paneB - target - MIN_PANE;
+    const curLeft = leftEl.getBoundingClientRect().width;
+    const newLeft = Math.max(MIN_PANE, Math.min(curLeft, leftMax));
+
+    leftEl.style.transition = 'flex-basis .18s ease';
+    rightCEl.style.transition = 'flex .18s ease';
+    leftEl.style.flexBasis = Math.round(newLeft) + 'px';
+    rightCEl.style.flex = '0 0 ' + Math.round(target) + 'px';
+    setTimeout(() => { leftEl.style.transition = rightCEl.style.transition = ''; }, 220);
+  }
+
+  // ✦ star: place EVERY current row as a block, in the ordered grouped stack (resets the layout)
+  // keep the standardized sheet and its blocks in step with a data change. Render the blocks
+  // first (prunes keys whose row vanished) so the sheet greys only rows that still have a block.
+  function syncDerivedPanes() {
+    if (visualizeActive) renderVisualize();
+    if (consolidatedActive) renderConsolidated();
+  }
+
+  // place a chosen set of standardized rows as blocks, in the ordered grouped stack. Widths are
+  // scaled against the *whole* program's max area (passed as allRows) so a room reads the same
+  // width whichever subset it's generated in; sizes are frozen at spawn so a later resize stays
+  // local. Pass rows=[] for an empty canvas the user can drag rooms into.
+  function vizPlaceRows(rows, allRows) {
+    let maxArea = 0;
+    allRows.forEach(r => { const a = r.area && r.area.num; if (a != null && a > maxArea) maxArea = a; });
+    vizPlaced.clear(); vizAreaChanged.clear(); vizActiveKey = null;
+    vizStackPositions(rows).forEach((p, k) => {
+      const row = rows.find(r => r.key === k);
+      const a = row && row.area ? row.area.num : null;
+      vizPlaced.set(k, { x: p.x, y: p.y, w: vizWidthFor(a, maxArea), h: VIZ_H });
+    });
+    visualizeActive = true;
+    renderVisualize();
+    renderConsolidated();   // grey the now-placed rows in the standardized sheet
+    openPaneC();
+    updateVisualizeButton();
+  }
+  // ✦ Generate All — place every room (the original generate behaviour)
+  function visualizeAll() {
+    if (!consolidatedActive) return;
+    const data = buildConsolidated();
+    vizPlaceRows(data.rows, data.rows);
+  }
+  // Generate Per Department — place only rooms in the chosen departments (Set of labels)
+  function visualizeDepts(deptSet) {
+    if (!consolidatedActive) return;
+    const data = buildConsolidated();
+    vizPlaceRows(data.rows.filter(r => deptSet.has(r.department)), data.rows);
+  }
+  // Drag to Generate — open an empty canvas; every row stays un-placed (draggable into pane C)
+  function visualizeDragMode() {
+    if (!consolidatedActive) return;
+    const data = buildConsolidated();
+    vizPlaceRows([], data.rows);
+  }
+
+  // ----- the green ✦ "Generate" button opens a small menu (All / Per Department / Drag) -----
+  let vizMenuEl = null;
+  function closeVizMenu() {
+    if (!vizMenuEl) return;
+    vizMenuEl.remove(); vizMenuEl = null;
+    document.removeEventListener('mousedown', vizMenuOutside, true);
+  }
+  function vizMenuOutside(e) {
+    if (vizMenuEl && !vizMenuEl.contains(e.target) && e.target !== visualizeBtn && !visualizeBtn.contains(e.target))
+      closeVizMenu();
+  }
+  function positionVizMenu() {
+    const r = visualizeBtn.getBoundingClientRect();
+    const mw = vizMenuEl.offsetWidth, mh = vizMenuEl.offsetHeight;
+    let left = r.left - mw - 12;                      // prefer to the left of the divider button
+    if (left < 8) left = Math.min(r.right + 12, window.innerWidth - mw - 8);
+    let top = Math.max(8, Math.min(r.top - 4, window.innerHeight - mh - 8));
+    vizMenuEl.style.left = Math.round(left) + 'px';
+    vizMenuEl.style.top = Math.round(top) + 'px';
+  }
+  function openVizMenu() {
+    if (!consolidatedActive) return;
+    closeVizMenu();
+    vizMenuEl = document.createElement('div');
+    vizMenuEl.className = 'viz-menu';
+    renderVizMenuRoot();
+    document.body.appendChild(vizMenuEl);
+    positionVizMenu();
+    setTimeout(() => document.addEventListener('mousedown', vizMenuOutside, true), 0);
+  }
+  function renderVizMenuRoot() {
+    vizMenuEl.innerHTML =
+      '<div class="viz-menu-title">Generate program blocks</div>' +
+      '<button class="viz-menu-item" data-vm="all"><span class="viz-menu-ico">&#10022;</span>' +
+        '<span><b>Generate All</b><small>Place every room at once</small></span></button>' +
+      '<button class="viz-menu-item" data-vm="per-dept"><span class="viz-menu-ico">&#9776;</span>' +
+        '<span><b>Generate Per Department</b><small>Pick which departments to place</small></span></button>' +
+      '<button class="viz-menu-item" data-vm="drag"><span class="viz-menu-ico">&#10070;</span>' +
+        '<span><b>Drag to Generate</b><small>Open an empty canvas; drag rooms in</small></span></button>';
+    positionVizMenu();
+  }
+  // department checklist, built from the standardized table (first-seen order, with room counts)
+  function renderVizMenuDepts() {
+    const data = buildConsolidated();
+    const order = [], count = {};
+    data.rows.forEach(r => { const d = r.department || '(unlabeled)'; if (!(d in count)) order.push(d); count[d] = (count[d] || 0) + 1; });
+    const rows = order.map(d =>
+      '<label class="viz-dept-row"><input type="checkbox" checked data-dept="' + escapeHtml(d) + '">' +
+      '<span class="viz-dept-name">' + escapeHtml(d) + '</span>' +
+      '<span class="viz-dept-count">' + count[d] + '</span></label>').join('');
+    vizMenuEl.innerHTML =
+      '<div class="viz-menu-title">Departments to generate</div>' +
+      '<div class="viz-dept-list">' + (rows || '<div class="viz-menu-empty">No departments.</div>') + '</div>' +
+      '<div class="viz-menu-actions">' +
+        '<button class="viz-menu-back" data-vm="back">&#8592; Back</button>' +
+        '<button class="viz-menu-btn" data-vm="gen-dept">Generate</button>' +
+      '</div>';
+    positionVizMenu();
+  }
+  // one delegated handler for every menu action
+  document.addEventListener('click', e => {
+    if (!vizMenuEl || !vizMenuEl.contains(e.target)) return;
+    const btn = e.target.closest('[data-vm]');
+    if (!btn) return;
+    const act = btn.dataset.vm;
+    if (act === 'all') { closeVizMenu(); visualizeAll(); }
+    else if (act === 'drag') { closeVizMenu(); visualizeDragMode(); }
+    else if (act === 'per-dept') { renderVizMenuDepts(); }
+    else if (act === 'back') { renderVizMenuRoot(); }
+    else if (act === 'gen-dept') {
+      const set = new Set();
+      vizMenuEl.querySelectorAll('input[data-dept]:checked').forEach(i => set.add(i.dataset.dept === '(unlabeled)' ? '' : i.dataset.dept));
+      closeVizMenu();
+      visualizeDepts(set);
+    }
+  });
+
+  visualizeBtn.addEventListener('mousedown', e => { e.stopPropagation(); });  // don't start a divider3 drag
+  visualizeBtn.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); openVizMenu(); });
+
+  // ----- remove a block: un-greys its row so it can be dragged back in -----
+  function removeBlock(key) {
+    vizPlaced.delete(key);
+    if (vizActiveKey === key) vizActiveKey = null;   // the removed block is no longer the active one
+    renderVisualize();
+    renderConsolidated();   // the freed row un-greys (becomes draggable again)
+  }
+  rightCEl.addEventListener('click', e => {
+    const del = e.target.closest('[data-viz-del]');
+    if (!del) return;
+    const rect = del.closest('.viz-rect');
+    if (rect) removeBlock(rect.dataset.key);
+  });
+
+  // ----- drag a room block freely around the canvas, with gentle edge-alignment snapping -----
+  const SNAP = 6;   // px threshold for snapping to another block's edge (or the canvas margin)
+  let vizDrag = null, vizZ = 10;
+
+  // candidate guide lines (x for vertical, y for horizontal) gathered from the *other* blocks'
+  // left/right/top/bottom edges plus the canvas left/top margin — keeps alignment basic + gentle
+  function vizSnapTargets(stage, exceptEl) {
+    const xs = [14], ys = [12];
+    stage.querySelectorAll('.viz-rect').forEach(el => {
+      if (el === exceptEl) return;
+      const l = parseFloat(el.style.left) || 0, t = parseFloat(el.style.top) || 0;
+      xs.push(l, l + el.offsetWidth);
+      ys.push(t, t + el.offsetHeight);
+    });
+    return { xs, ys };
+  }
+  function nearestSnap(val, cands) {
+    let best = null, bestD = SNAP + 1;
+    cands.forEach(c => { const d = Math.abs(c - val); if (d < bestD) { bestD = d; best = c; } });
+    return best;   // null if nothing within threshold
+  }
+
+  rightCEl.addEventListener('mousedown', e => {
+    if (e.button !== 0) return;
+    if (e.target.closest('[data-viz-del]')) return;      // the × handles its own click
+    if (e.target.closest('[data-viz-lock]')) return;     // the lock toggle handles its own click
+    if (e.target.closest('[data-viz-handle]')) return;   // resize handles are wired separately
+    const rect = e.target.closest('.viz-rect');
+    if (!rect) return;
+    if (rect.classList.contains('viz-resizing')) return; // in reshape mode the body doesn't move it
+    e.preventDefault();
+    vizDrag = {
+      el: rect, stage: rect.closest('.viz-stage'),
+      startX: e.clientX, startY: e.clientY,
+      baseLeft: parseFloat(rect.style.left) || 0,
+      baseTop:  parseFloat(rect.style.top)  || 0
+    };
+    vizDrag.targets = vizSnapTargets(vizDrag.stage, rect);
+    rect.classList.add('dragging');
+    rect.style.zIndex = String(++vizZ);   // pull the grabbed block to the front
+    setActiveBlock(rect.dataset.key);     // selecting/dragging flags its row blue
+  });
+  window.addEventListener('mousemove', e => {
+    if (!vizDrag) return;
+    let nx = Math.max(0, vizDrag.baseLeft + (e.clientX - vizDrag.startX));
+    let ny = Math.max(0, vizDrag.baseTop  + (e.clientY - vizDrag.startY));
+    const w = vizDrag.el.offsetWidth, h = vizDrag.el.offsetHeight;
+    const gv = vizDrag.stage.querySelector('.viz-guide-v');
+    const gh = vizDrag.stage.querySelector('.viz-guide-h');
+
+    // vertical snap: try the left edge first, then the right edge; the guide marks the snapped edge
+    let guideX = null, s = nearestSnap(nx, vizDrag.targets.xs);
+    if (s != null) { nx = s; guideX = s; }
+    else { s = nearestSnap(nx + w, vizDrag.targets.xs); if (s != null) { nx = s - w; guideX = s; } }
+    if (gv) { if (guideX != null) { gv.style.left = Math.round(guideX) + 'px'; gv.hidden = false; } else gv.hidden = true; }
+
+    // horizontal snap: try the top edge first, then the bottom edge
+    let guideY = null; s = nearestSnap(ny, vizDrag.targets.ys);
+    if (s != null) { ny = s; guideY = s; }
+    else { s = nearestSnap(ny + h, vizDrag.targets.ys); if (s != null) { ny = s - h; guideY = s; } }
+    if (gh) { if (guideY != null) { gh.style.top = Math.round(guideY) + 'px'; gh.hidden = false; } else gh.hidden = true; }
+
+    vizDrag.el.style.left = Math.round(nx) + 'px';
+    vizDrag.el.style.top  = Math.round(ny) + 'px';
+  });
+  window.addEventListener('mouseup', () => {
+    if (!vizDrag) return;
+    vizDrag.el.classList.remove('dragging');
+    const gv = vizDrag.stage.querySelector('.viz-guide-v'), gh = vizDrag.stage.querySelector('.viz-guide-h');
+    if (gv) gv.hidden = true; if (gh) gh.hidden = true;
+    // persist the final position so re-renders (data edits) preserve the arrangement (keep any shape)
+    const key = vizDrag.el.dataset.key, prev = vizPlaced.get(key) || {};
+    vizPlaced.set(key, Object.assign({}, prev, {
+      x: parseFloat(vizDrag.el.style.left) || 0,
+      y: parseFloat(vizDrag.el.style.top)  || 0
+    }));
+    sizeVizStage();
+    vizDrag = null;
+  });
+
+  // ===== reshape a block: double-click to enter reshape mode, then drag its edges/corners =====
+  // FREE STRETCH (lock off) changes the block's footprint, which trickles UPSTREAM: the new pixel
+  // area is scaled (proportionally to the block's own start size) into a new room area, written into
+  // the interpreted model — so Area (SF) + Total (SF) update in the standardized doc. Those rows
+  // then flag GREEN. LOCK ON keeps the footprint (pixel area) constant, so it reshapes the aspect
+  // only and never touches the data. Selecting/dragging/editing a block flags its row BLUE.
+  const MINW_R = 44, MINH_R = 22;   // smallest a block can be reshaped to
+  let vizResize = null;
+
+  // mark one block as the active (being-selected/dragged/edited) one — its row flags blue
+  function setActiveBlock(key) {
+    if (vizActiveKey === key) return;
+    vizActiveKey = key || null;
+    applyVizHighlights();
+  }
+  function exitReshapeMode() {
+    rightCEl.querySelectorAll('.viz-rect.viz-resizing').forEach(el => el.classList.remove('viz-resizing'));
+  }
+  // double-click toggles reshape mode for one block (and exits it on any other)
+  rightCEl.addEventListener('dblclick', e => {
+    const rect = e.target.closest('.viz-rect');
+    if (!rect) { exitReshapeMode(); return; }
+    e.preventDefault();
+    const on = rect.classList.contains('viz-resizing');
+    exitReshapeMode();
+    if (!on) { rect.classList.add('viz-resizing'); rect.style.zIndex = String(++vizZ); }
+    setActiveBlock(rect.dataset.key);   // editing a block selects it (blue)
+  });
+  // lock toggle: keep the block's footprint constant while reshaping (no upstream area change)
+  rightCEl.addEventListener('click', e => {
+    const lock = e.target.closest('[data-viz-lock]');
+    if (!lock) return;
+    e.stopPropagation();
+    const rect = lock.closest('.viz-rect'); if (!rect) return;
+    const key = rect.dataset.key, prev = vizPlaced.get(key) || {};
+    const locked = !prev.locked;
+    vizPlaced.set(key, Object.assign({}, prev, { locked: locked }));
+    rect.classList.toggle('area-locked', locked);
+    lock.innerHTML = locked ? '&#128274;' : '&#128275;';
+  });
+
+  // start an edge/corner resize
+  rightCEl.addEventListener('mousedown', e => {
+    if (e.button !== 0) return;
+    const handle = e.target.closest('[data-viz-handle]');
+    if (!handle) return;
+    const rect = handle.closest('.viz-rect');
+    if (!rect || !rect.classList.contains('viz-resizing')) return;
+    e.preventDefault(); e.stopPropagation();
+    const w0 = rect.offsetWidth, h0 = rect.offsetHeight;
+    const key = rect.dataset.key;
+    // the room's current area + its model column letter, so a free stretch can scale + write it back
+    const row = buildConsolidated().rows.find(r => r.key === key);
+    vizResize = {
+      el: rect, key: key, dir: handle.dataset.vizHandle,
+      startX: e.clientX, startY: e.clientY,
+      x0: parseFloat(rect.style.left) || 0, y0: parseFloat(rect.style.top) || 0,
+      w0: w0, h0: h0,
+      locked: rect.classList.contains('area-locked'), lockArea: w0 * h0,
+      sf0: row && row.area ? row.area.num : null,
+      areaLetter: row && row.area ? row.area.letter : null
+    };
+    rect.classList.add('reshaping');
+    setActiveBlock(key);   // resizing/editing selects the block (blue)
+  });
+  window.addEventListener('mousemove', e => {
+    if (!vizResize) return;
+    const r = vizResize, dir = r.dir;
+    const dx = e.clientX - r.startX, dy = e.clientY - r.startY;
+    const horiz = dir.indexOf('e') >= 0 || dir.indexOf('w') >= 0;
+    let w = r.w0, h = r.h0;
+    if (dir.indexOf('e') >= 0) w = r.w0 + dx;
+    if (dir.indexOf('w') >= 0) w = r.w0 - dx;
+    if (dir.indexOf('s') >= 0) h = r.h0 + dy;
+    if (dir.indexOf('n') >= 0) h = r.h0 - dy;
+    w = Math.max(MINW_R, w); h = Math.max(MINH_R, h);
+
+    if (r.locked) {
+      // keep area constant: the dragged axis leads, the other follows (corners lead with width)
+      const A = r.lockArea;
+      if (horiz) { h = Math.max(MINH_R, A / w); w = A / h; }
+      else       { w = Math.max(MINW_R, A / h); h = A / w; }
+    }
+    w = Math.round(w); h = Math.round(h);
+    // anchor the edges the user is NOT dragging (named edges in dir move; opposite edge stays put)
+    let x = (dir.indexOf('w') >= 0) ? (r.x0 + r.w0 - w) : r.x0;
+    let y = (dir.indexOf('n') >= 0) ? (r.y0 + r.h0 - h) : r.y0;
+    x = Math.max(0, x); y = Math.max(0, y);
+    Object.assign(r.el.style, { width: w + 'px', height: h + 'px', left: x + 'px', top: y + 'px' });
+    r.cur = { x: x, y: y, w: w, h: h };
+  });
+  window.addEventListener('mouseup', () => {
+    if (!vizResize) return;
+    const r = vizResize; r.el.classList.remove('reshaping');
+    const cur = r.cur || { x: r.x0, y: r.y0, w: r.w0, h: r.h0 };
+    const prev = vizPlaced.get(r.key) || {};
+    vizPlaced.set(r.key, Object.assign({}, prev, cur));   // persist the new shape (+ keep locked flag)
+    vizResize = null;
+    sizeVizStage();
+
+    // FREE STRETCH that changed the footprint → scale the area proportionally and write it upstream
+    let dataChanged = false;
+    const basePx = r.w0 * r.h0;
+    if (!r.locked && r.areaLetter && r.sf0 != null && r.sf0 > 0 && basePx !== 0) {
+      const newPx = cur.w * cur.h;
+      const newSF = Math.max(1, Math.round(r.sf0 * newPx / basePx));
+      if (newSF !== Math.round(r.sf0)) {
+        const p = r.key.split('|'), res = findRes(p[0]);
+        const g = res && res.model.groups[+p[1]];
+        const room = g && g.rooms.find(rm => String(rm.rid) === String(p[2]));
+        if (room) {
+          setCellValue(room, r.areaLetter, String(newSF));   // same write path as editing the Area cell
+          vizAreaChanged.add(vizSrc(r.key));                 // its rows flag green
+          dataChanged = true;
+        }
+      }
+    }
+
+    if (dataChanged) {
+      rerenderBlock(r.key.split('|')[0]);                    // Area/Total recompute through panes A→B→C
+      // keep the user in reshape mode on the freshly-rebuilt block so they can keep adjusting
+      const nb = [...rightCEl.querySelectorAll('.viz-rect')].find(b => b.dataset.key === r.key);
+      if (nb) { nb.classList.add('viz-resizing'); nb.style.zIndex = String(++vizZ); }
+    } else {
+      applyVizHighlights();                                  // no data change: just refresh the blue flag
+    }
+  });
+  // a click on the empty canvas leaves reshape mode AND deselects (clears the blue flag)
+  rightCEl.addEventListener('mousedown', e => {
+    if (!e.target.closest('.viz-rect')) { exitReshapeMode(); setActiveBlock(null); }
+  });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') { closeVizMenu(); exitReshapeMode(); setActiveBlock(null); } });
+
+  // paint the two cross-pane flags onto the standardized doc (pane B) and interpreter panel (pane A):
+  //   • BLUE  (active)  — the single block currently being selected/dragged/edited (vizActiveKey)
+  //   • GREEN (changed) — every room whose area was changed by a block resize (vizAreaChanged)
+  // Idempotent: clears then re-adds, so it can run after any re-render of either pane.
+  function applyVizHighlights() {
+    rightBEl.querySelectorAll('tr.cons-row-active, tr.cons-row-changed')
+      .forEach(t => t.classList.remove('cons-row-active', 'cons-row-changed'));
+    rightEl.querySelectorAll('tr.rp-row-active, tr.rp-row-changed')
+      .forEach(t => t.classList.remove('rp-row-active', 'rp-row-changed'));
+    const activeSrc = vizActiveKey ? vizSrc(vizActiveKey) : null;
+
+    // pane B (standardized) — match the exact exploded instance row by its full key
+    rightBEl.querySelectorAll('tbody tr[data-key]').forEach(tr => {
+      const k = tr.dataset.key;
+      if (vizAreaChanged.has(vizSrc(k))) tr.classList.add('cons-row-changed');
+      if (vizActiveKey && k === vizActiveKey) tr.classList.add('cons-row-active');
+    });
+    // pane A (interpreter) — match the source room (uid|grp|rid)
+    rightEl.querySelectorAll('.rp-block[data-block-id]').forEach(block => {
+      const uid = block.dataset.blockId;
+      block.querySelectorAll('.grp[data-grp]').forEach(grpEl => {
+        const grp = grpEl.dataset.grp;
+        grpEl.querySelectorAll('tbody tr[data-rid]').forEach(tr => {
+          const src = uid + '|' + grp + '|' + tr.dataset.rid;
+          if (vizAreaChanged.has(src)) tr.classList.add('rp-row-changed');
+          if (activeSrc && src === activeSrc) tr.classList.add('rp-row-active');
+        });
+      });
+    });
+  }
+
+  // ----- drag an un-placed row from the standardized sheet into the blocks canvas -----
+  rightBEl.addEventListener('dragstart', e => {
+    const tr = e.target.closest('tr[draggable="true"]');
+    if (!tr) return;
+    e.dataTransfer.setData('text/viz-key', tr.dataset.key);
+    e.dataTransfer.effectAllowed = 'copy';
+  });
+  rightCEl.addEventListener('dragover', e => {
+    if (![...e.dataTransfer.types].includes('text/viz-key')) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+    rightCEl.classList.add('viz-drop');
+  });
+  rightCEl.addEventListener('dragleave', e => { if (!rightCEl.contains(e.relatedTarget)) rightCEl.classList.remove('viz-drop'); });
+  rightCEl.addEventListener('drop', e => {
+    const key = e.dataTransfer.getData('text/viz-key');
+    rightCEl.classList.remove('viz-drop');
+    if (!key) return;
+    e.preventDefault();
+    // drop position relative to the stage (fall back to the canvas top-left before first render)
+    const stage = rightCEl.querySelector('.viz-stage');
+    let x = 14, y = 12;
+    if (stage) { const s = stage.getBoundingClientRect(); x = Math.max(0, e.clientX - s.left - 40); y = Math.max(0, e.clientY - s.top - 18); }
+    const first = !visualizeActive;
+    // size the dropped block by its area (like a spawned one), then place + select it
+    const data = buildConsolidated();
+    let maxArea = 0;
+    data.rows.forEach(r => { const a = r.area && r.area.num; if (a != null && a > maxArea) maxArea = a; });
+    const row = data.rows.find(r => r.key === key);
+    const a = row && row.area ? row.area.num : null;
+    vizPlaced.set(key, { x: x, y: y, w: vizWidthFor(a, maxArea), h: VIZ_H });
+    vizActiveKey = key;     // a freshly dropped block is the active one (blue)
+    visualizeActive = true;
+    renderVisualize();
+    renderConsolidated();   // the dropped row greys out in the sheet (and flags blue as active)
+    if (first) openPaneC();
+    updateVisualizeButton();
+  });
+
+  // pane-B editing: same in-place machinery as pane A, but commits route to the model
+  // via applyConsolidatedEdit (wired through applyEdit's cons-* kinds).
+  rightBEl.addEventListener('click', e => {
+    if (e.target.isContentEditable) return;
+    const exp = e.target.closest('[data-cons-export]');
+    if (exp) { exportConsolidated(exp.dataset.consExport); return; }
+    let ed = e.target.closest('[data-edit]');
+    if (!ed) { const td = e.target.closest('td.cons-cell, td.cons-dept'); if (td) ed = td.querySelector('.cons-edit'); }
+    if (ed && !editing) beginEdit(ed);
+  });
+  rightBEl.addEventListener('focusout', e => { if (editing && e.target === editing.el) commitEdit(false); });
+  rightBEl.addEventListener('keydown', e => {
+    if (!editing) return;
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); commitEdit(false); }
+    else if (e.key === 'Escape') { e.preventDefault(); commitEdit(true); }
+  });
+
+  // click any coordinate-bearing cell to flash the original cell on the left
+  rightEl.addEventListener('click', e => {
+    if (e.target.isContentEditable) return;   // clicks inside a cell being edited do nothing
+
+    // Add/delete row or column controls (run before anything else, then stop)
+    const act = e.target.closest('[data-act]');
+    if (act) {
+      const uid = blockUidOf(act);
+      const a = act.dataset.act;
+      if (uid && a === 'add-col') addColumn(uid);
+      else if (uid && a === 'add-row') addRow(uid, +act.dataset.grp);
+      else if (uid && a === 'del-col') deleteColumn(uid, act.dataset.col);
+      else if (uid && a === 'del-row') {
+        const grp = act.closest('.grp'), tr = act.closest('tr');
+        if (grp && tr) deleteRow(uid, +grp.dataset.grp, tr.dataset.rid);
+      }
+      e.stopPropagation();
+      return;
+    }
+
+    // Sheet-divider collapse button: toggle the whole sheet group below it
+    const sheetBtn = e.target.closest('[data-action="collapse-sheet"]');
+    if (sheetBtn) {
+      const section = sheetBtn.closest('.rp-sheet-section');
+      if (!section) return;
+      const group = section.querySelector('.rp-sheet-group');
+      if (!group) return;
+      const collapsed = group.classList.toggle('collapsed');
+      section.classList.toggle('collapsed', collapsed);
+      return;
+    }
+
+    // Individual group header collapse toggle (but not on editable labels / coords).
+    // Persist the collapsed flag in the model so targeted re-renders keep it.
+    const head = e.target.closest('.grp-head');
+    if (head && !e.target.closest('[data-coord]') && !e.target.closest('[data-edit]')) {
+      const grp = head.closest('.grp');
+      const collapsed = grp.classList.toggle('collapsed');
+      const res = findRes(blockUidOf(grp));
+      if (res) { const g = res.model.groups[+grp.dataset.grp]; if (g) g.collapsed = collapsed; }
+      return;
+    }
+
+    // Single-click on any editable element opens it for inline editing.
+    // This takes priority over the coord source-flash so clicking a cell to edit
+    // it doesn't also scroll the left pane.
+    {
+      let ed = e.target.closest('[data-edit]');
+      if (!ed) {
+        const tdEdit = e.target.closest('.rp-table tbody td[data-col]');
+        if (tdEdit) ed = tdEdit.querySelector('.cell-val');
+        else { const th = e.target.closest('.rp-table thead th'); if (th) ed = th.querySelector('.th-label'); }
+      }
+      if (ed) { if (!editing) beginEdit(ed); return; }
+    }
+
+    // Flash source cell on coord click — hop to its sheet first if it lives on another tab
+    const src = e.target.closest('[data-coord]');
+    if (!src || !src.dataset.coord) return;
+    const sheet = src.closest('.rp-block')?.dataset.sheet;
+    if (sheet && sheet !== currentSheetName && workbook && workbook.Sheets[sheet]) {
+      showSheet(sheet);
+    }
+    const rc = XLSX.utils.decode_cell(src.dataset.coord);
+    const td = wrapEl.querySelector('td[data-r="' + rc.r + '"][data-c="' + rc.c + '"]');
+    if (!td) return;
+    td.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' });
+  });
+
+  // Prevent the browser's default word-selection on double-click inside editable cells.
+  rightEl.addEventListener('dblclick', e => {
+    if (e.target.closest('[data-edit]') || e.target.closest('.rp-table td, .rp-table th'))
+      e.preventDefault();
+  });
+
+  // commit on blur (focus leaving the edited element) and on Enter; Escape cancels
+  rightEl.addEventListener('focusout', e => {
+    if (editing && e.target === editing.el) commitEdit(false);
+  });
+  rightEl.addEventListener('keydown', e => {
+    if (!editing) return;
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); commitEdit(false); }
+    else if (e.key === 'Escape') { e.preventDefault(); commitEdit(true); }
+  });
+
+  // hover a coordinate-bearing cell on the right -> light its source row + column
+  // on the left, following the pointer like Excel's row/column highlight.
+  rightEl.addEventListener('mouseover', e => {
+    const el = e.target.closest('[data-coord]');
+    // only light the grid when the hovered cell's block is on the sheet we're showing,
+    // otherwise the same coordinate on this sheet would light the wrong cell
+    const sheet = el && el.closest('.rp-block')?.dataset.sheet;
+    if (el && el.dataset.coord && (!sheet || sheet === currentSheetName)) highlightSource(el.dataset.coord);
+    else clearCrosshair();
+  });
+  rightEl.addEventListener('mouseleave', clearCrosshair);
+
+  // ----- drag a sheet section's grip (☰) to reorder sheets in the interpreted pane -----
+  // Sections are only draggable while the grip is held, so tables stay selectable.
+  let dragSection = null, armedSection = null;
+
+  rightEl.addEventListener('mousedown', e => {
+    const handle = e.target.closest('.rp-sheet-drag');
+    if (!handle) return;
+    armedSection = handle.closest('.rp-sheet-section');
+    if (armedSection) armedSection.draggable = true;
+  });
+
+  rightEl.addEventListener('dragstart', e => {
+    const section = e.target.closest('.rp-sheet-section');
+    if (!section || !section.draggable) return;
+    dragSection = section;
+    section.classList.add('dragging');
+    e.dataTransfer.effectAllowed = 'move';
+    try { e.dataTransfer.setData('text/plain', section.dataset.sheetGroup || ''); } catch (_) {}
+  });
+
+  rightEl.addEventListener('dragover', e => {
+    if (!dragSection) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    const over = e.target.closest('.rp-sheet-section');
+    if (!over || over === dragSection || over.parentNode !== dragSection.parentNode) return;
+    const rect = over.getBoundingClientRect();
+    const before = (e.clientY - rect.top) < rect.height / 2;
+    dragSection.parentNode.insertBefore(dragSection, before ? over : over.nextSibling);
+  });
+
+  rightEl.addEventListener('drop', e => { if (dragSection) e.preventDefault(); });
+
+  rightEl.addEventListener('dragend', () => {
+    if (dragSection) dragSection.classList.remove('dragging');
+    if (armedSection) armedSection.draggable = false;
+    dragSection = armedSection = null;
+  });
+
+  // grip pressed but no drag started (just a click) — disarm so text stays selectable
+  window.addEventListener('mouseup', () => {
+    if (armedSection && armedSection !== dragSection) { armedSection.draggable = false; armedSection = null; }
+  });
+
+  function highlightSource(coord) {
+    let rc;
+    try { rc = XLSX.utils.decode_cell(coord); } catch (_) { return; }
+    if (rc.r === crossR && rc.c === crossC) return;   // already lit
+    clearCrosshair();
+    crossR = rc.r; crossC = rc.c;
+
+    if (colHeads[rc.c]) colHeads[rc.c].classList.add('xhair');
+    if (rowHeads[rc.r]) rowHeads[rc.r].classList.add('xhair');
+    wrapEl.querySelectorAll('td[data-r="' + rc.r + '"]').forEach(td => td.classList.add('xrow'));
+    wrapEl.querySelectorAll('td[data-c="' + rc.c + '"]').forEach(td => td.classList.add('xcol'));
+    const hit = wrapEl.querySelector('td[data-r="' + rc.r + '"][data-c="' + rc.c + '"]');
+    if (hit) hit.classList.add('xcell');
+  }
+
+  function clearCrosshair() {
+    if (crossR === null && crossC === null) return;
+    wrapEl.querySelectorAll('.xhair, .xrow, .xcol, .xcell')
+      .forEach(el => el.classList.remove('xhair', 'xrow', 'xcol', 'xcell'));
+    crossR = crossC = null;
+  }
+
+  function pct(n) { return n == null ? '—' : Math.round(n * 100) + '%'; }
+  function lowc(n) { return n != null && n < LOW_CONF; }
+
+  // A cell counts as MISSING when it holds no value, or only a dash placeholder
+  // ("-", "–", "—", "−", possibly repeated) — planners type a dash to mean "nothing
+  // here", so it is treated exactly like an empty cell (filled red, counted blank).
+  function isBlankValue(v) {
+    if (v == null) return true;
+    const s = String(v).trim();
+    return s === '' || /^[-‐-―−]+$/.test(s);  // empty, whitespace, or only dashes (hyphen/figure/en/em/minus)
+  }
+  function isMissingCell(cell) { return !cell || isBlankValue(cell.value); }
+
+  // ---- confidence → cell tint. Numbers are kept only in data-conf (dev), never shown.
+  // >= LOW_CONF: default (confident) · [MID_CONF, LOW_CONF): yellow · < MID_CONF: red
+  function confClass(n) {
+    if (n == null) return '';
+    if (n >= LOW_CONF) return '';
+    if (n >= MID_CONF) return 'conf-warn';
+    return 'conf-bad';
+  }
+  // a cell inherits the weaker of its column and row confidence
+  function combineConf(a, b) {
+    if (a == null) return b;
+    if (b == null) return a;
+    return Math.min(a, b);
+  }
+  // raw score (0–1, 2dp) parked on data-conf so devs can inspect what the UI hides
+  function confAttr(n) { return n == null ? '' : String(Math.round(n * 100) / 100); }
+  function rightMessage(msg) { rightEl.innerHTML = '<div class="rp-empty">' + escapeHtml(msg) + '</div>'; }
+  function rightStatus(msg, isError) {
+    rightEl.innerHTML = '<div class="rp-status' + (isError ? ' error' : '') + '">' + escapeHtml(msg) + '</div>';
+  }
+})();
+</script>
+</body>
+</html>
