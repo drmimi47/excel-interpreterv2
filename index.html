@@ -8,6 +8,7 @@
 <!-- Editable list of subtotal/grossing labels that must NOT become standalone tables.
      Loaded as a module; it self-registers window.NEGATION_KEYWORDS / window.isNegatedLabel. -->
 <script type="module" src="/negation-keywords.js"></script>
+<script type="module" src="/kpu-rules.js"></script>
 <style>
   :root {
     --border: #d0d0d0;
@@ -45,7 +46,7 @@
   /* ---------- Drop / import affordance (scoped to left pane) ---------- */
   #drop {
     position: absolute;
-    inset: 0;
+    inset: 35px 0 0 0;   /* sits below the pane header so the title + Open button stay visible */
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -70,37 +71,70 @@
   /* Subtle dragover ring on the left pane when a file is already loaded */
   #left-pane.dragover { outline: 2px dashed var(--accent); outline-offset: -2px; }
 
-  /* "Interpret whole sheet" — the no-highlight path. Floats top-right over the grid,
-     so the user can choose: highlight a block (precise) or interpret everything at once. */
-  #whole-sheet-btn {
-    position: absolute;
-    top: 7px;
-    right: 13px;
-    z-index: 7;
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 5px 11px;
-    font-family: inherit;
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--accent);
-    background: #ffffff;
-    border: 1px solid #b7d3c4;
-    border-radius: 4px;
-    cursor: pointer;
-    box-shadow: 0 1px 3px rgba(0,0,0,.12);
-    transition: background .14s, color .14s, border-color .14s, box-shadow .14s, opacity .14s;
+  /* ---------- Unified pane header ----------
+     Every pane (Original, Interpreted, Standardized, Program Blocks) wears the SAME
+     header bar: the pane title at the top-left, its action buttons at the top-right.
+     One layout, one button style, one set of hover/disabled behaviours everywhere. */
+  .pane-head {
+    position: sticky; top: 0; z-index: 6;
+    display: flex; align-items: center; gap: 8px;
+    min-height: 34px; box-sizing: border-box;
+    padding: 4px 10px;
+    background: #f3f5f4;
+    border-bottom: 1px solid var(--border);
   }
-  #whole-sheet-btn:hover:not(:disabled) {
-    background: var(--accent);
-    color: #ffffff;
-    border-color: var(--accent);
-    box-shadow: 0 2px 6px rgba(33,115,70,.28);
+  .pane-head-title { font-size: 13px; font-weight: 700; color: var(--accent); white-space: nowrap; }
+  .pane-head-sub {
+    font-size: 11px; color: #999; flex: 1 1 auto; min-width: 0;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
-  #whole-sheet-btn:disabled { opacity: .5; cursor: default; }
-  #whole-sheet-btn[hidden] { display: none; }
+  .pane-head-tools { margin-left: auto; flex: 0 0 auto; display: flex; align-items: center; gap: 5px; }
+  /* text (+icon) action button — Open, Save, Interpret sheet, XLSX, CSV, Smart Sort */
+  .pane-btn {
+    display: inline-flex; align-items: center; gap: 5px;
+    font-family: inherit; font-size: 11.5px; font-weight: 600;
+    color: var(--accent); background: #fff;
+    border: 1px solid #c2d8cc; border-radius: 4px;
+    padding: 3px 9px; cursor: pointer;
+    transition: background .14s, color .14s, border-color .14s, opacity .14s;
+  }
+  .pane-btn:hover:not(:disabled) { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .pane-btn:disabled { opacity: .45; cursor: default; }
+  .pane-btn[hidden] { display: none; }
+  .pane-btn svg { display: block; }
+  /* compact square icon button — undo, redo, zoom +/- */
+  .pane-btn-ico {
+    width: 22px; height: 22px; padding: 0;
+    display: inline-flex; align-items: center; justify-content: center;
+    font-size: 13px; line-height: 1; color: var(--accent);
+    background: #fff; border: 1px solid #c2d8cc; border-radius: 4px; cursor: pointer;
+    transition: background .14s, color .14s, border-color .14s;
+  }
+  .pane-btn-ico:hover:not(:disabled) { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .pane-btn-ico:disabled { color: #c4ccc7; border-color: #e2e8e4; cursor: default; }
+  #proj-file { display: none; }
 
+  /* toast: a brief confirmation/error message bottom-center */
+  #toast {
+    position: fixed;
+    left: 50%;
+    bottom: 26px;
+    transform: translateX(-50%) translateY(8px);
+    z-index: 50;
+    max-width: 60vw;
+    padding: 9px 16px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: #fff;
+    background: #2c2f33;
+    border-radius: 6px;
+    box-shadow: 0 4px 16px rgba(0,0,0,.28);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity .18s, transform .18s;
+  }
+  #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  #toast.toast-error { background: #b3402f; }
 
   /* Left pane: the original Excel document (grid + sheet tabs) */
   #left-pane {
@@ -321,6 +355,9 @@
     background: transparent; cursor: pointer; color: #1d2a22;
   }
   .viz-menu-item:hover { background: #eef5f0; }
+  .viz-menu-kpu { background: #fffaf0; }
+  .viz-menu-kpu:hover { background: #fdf2d8; }
+  .viz-menu-kpu .viz-menu-ico { color: #c79a16; }
   .viz-menu-item b { display: block; font-size: 13px; font-weight: 600; }
   .viz-menu-item small { display: block; font-size: 11px; color: #6b7a72; margin-top: 1px; }
   .viz-menu-ico { color: var(--accent); font-size: 14px; line-height: 19px; flex: 0 0 16px; text-align: center; }
@@ -352,19 +389,17 @@
 
   /* ---------- Visualization canvas (pane C) ---------- */
   .viz-canvas { position: relative; width: 100%; }
-  .viz-head {
-    position: sticky; top: 0; z-index: 5;
-    display: flex; align-items: baseline; gap: 10px;
-    padding: 9px 12px;
-    background: #fbfcfb;
-    border-bottom: 1px solid #e3e7e4;
+  .viz-zoom { display: inline-flex; align-items: center; gap: 2px; margin-left: 2px; }
+  .viz-zoom-lbl {
+    min-width: 40px; height: 22px; padding: 0 4px;
+    font-size: 11px; font-weight: 600; color: #5a665e;
+    background: #fff; border: 1px solid #c2d8cc; border-radius: 4px; cursor: pointer;
   }
-  .viz-title { font-weight: 700; color: var(--accent); font-size: 13px; }
-  .viz-sub   { color: #888; font-size: 11px; }
+  .viz-zoom-lbl:hover { background: #eef5f0; }
 
   /* department color key (the free-form canvas carries no inline group labels) */
   .viz-legend {
-    position: sticky; top: 37px; z-index: 4;
+    position: sticky; top: 35px; z-index: 4;
     display: flex; flex-wrap: wrap; gap: 4px 12px;
     padding: 7px 12px;
     background: #fbfcfb;
@@ -374,7 +409,8 @@
   .viz-leg { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
   .viz-swatch { width: 11px; height: 11px; border-radius: 2px; display: inline-block; }
 
-  .viz-stage { position: relative; }   /* free-drag surface; children are absolutely placed */
+  .viz-stage-wrap { position: relative; }   /* sized to the zoomed extent so the pane scrolls */
+  .viz-stage { position: relative; transform-origin: 0 0; }   /* free-drag surface; zoom scales it */
   #right-pane-c.viz-drop .viz-stage { outline: 2px dashed var(--accent); outline-offset: -4px; }
 
   /* Flat planning rectangle — square corners, a uniform 1px department-color border over a light
@@ -412,15 +448,51 @@
   }
   .viz-rect:hover .viz-del { opacity: .75; }
   .viz-del:hover { opacity: 1; background: rgba(0,0,0,.12); }
+  /* "populate around" handle on a KPU block (bottom-right); rings its dept's rooms around it */
+  .viz-pop {
+    position: absolute; bottom: 2px; right: 2px;
+    width: 15px; height: 15px; padding: 0;
+    border: none; border-radius: 2px;
+    background: transparent; color: #c79a16;
+    font-size: 13px; line-height: 13px; cursor: pointer;
+    opacity: 0; transition: opacity .1s, background .1s;
+  }
+  .viz-rect:hover .viz-pop { opacity: .85; }
+  .viz-pop:hover { opacity: 1; background: rgba(201,154,22,.18); }
 
   /* gentle alignment guides shown while dragging a block */
   .viz-guide { position: absolute; z-index: 50; pointer-events: none; background: var(--accent); }
   .viz-guide-v { top: 0; bottom: 0; width: 1px; }
   .viz-guide-h { left: 0; right: 0; height: 1px; }
 
+  /* ----- edge "+" mode: select a block + press space to pull rooms in off its edges ----- */
+  .viz-rect.viz-add { overflow: visible; box-shadow: 0 0 0 2px var(--accent); }
+  .viz-plus {
+    position: absolute; display: none; z-index: 7;
+    width: 18px; height: 18px; padding: 0;
+    align-items: center; justify-content: center;
+    font-size: 15px; line-height: 1; font-weight: 700;
+    color: #fff; background: var(--accent);
+    border: 1.5px solid #fff; border-radius: 50%;
+    box-shadow: 0 1px 3px rgba(0,0,0,.3); cursor: pointer;
+  }
+  .viz-rect.viz-add .viz-plus { display: flex; }
+  .viz-plus:hover { background: #1a5c38; transform: scale(1.12); }
+  .viz-plus[data-viz-plus="n"] { top: -10px; left: 50%; transform: translateX(-50%); }
+  .viz-plus[data-viz-plus="n"]:hover { transform: translateX(-50%) scale(1.12); }
+  .viz-plus[data-viz-plus="s"] { bottom: -10px; left: 50%; transform: translateX(-50%); }
+  .viz-plus[data-viz-plus="s"]:hover { transform: translateX(-50%) scale(1.12); }
+  .viz-plus[data-viz-plus="e"] { right: -10px; top: 50%; transform: translateY(-50%); }
+  .viz-plus[data-viz-plus="e"]:hover { transform: translateY(-50%) scale(1.12); }
+  .viz-plus[data-viz-plus="w"] { left: -10px; top: 50%; transform: translateY(-50%); }
+  .viz-plus[data-viz-plus="w"]:hover { transform: translateY(-50%) scale(1.12); }
+
   /* ----- reshape mode: double-click a block to stretch its edges/corners ----- */
   .viz-rect.viz-resizing { cursor: default; box-shadow: 0 0 0 2px var(--accent); overflow: visible; }
   .viz-rect.viz-changed { border-style: dashed; }        /* a resize that changed the room area reads as edited */
+  /* KPU blocks read as the anchors: a heavier gold-ish outline + a star in the name */
+  .viz-rect.viz-kpu { border-width: 2px; box-shadow: inset 0 0 0 1px rgba(201,154,22,.35); }
+  .viz-kpu-star { color: #c79a16; }
   /* edge/corner handles — hidden until the block is in reshape mode */
   .viz-h { position: absolute; display: none; z-index: 6; background: var(--accent); }
   .viz-rect.viz-resizing .viz-h { display: block; }
@@ -442,24 +514,24 @@
   .viz-rect.viz-resizing .viz-lock { display: block; }
   .viz-rect.area-locked .viz-lock { background: rgba(33,115,70,.16); }
 
-  /* standardized-sheet rows: greyed once placed as a block; grab cursor when draggable into pane C */
-  table.cons-table tbody tr.cons-row-placed { opacity: .42; }
-  table.cons-table tbody tr.cons-row-placed td { color: #8a8a8a; }
+  /* A row that's already a program block reads as a DIAGONAL HATCH across the row, so it's easy to
+     see at a glance which rooms are on the canvas. The hatch is a background-IMAGE (drawn over any
+     background-color), so a modified row keeps the hatch AND shows the green infill underneath. */
+  table.cons-table tbody tr.cons-row-placed td {
+    background-image: repeating-linear-gradient(-45deg,
+      rgba(74,90,82,.22) 0, rgba(74,90,82,.22) 1.5px, transparent 1.5px, transparent 7px);
+  }
   table.cons-table tbody tr.cons-row-draggable { cursor: grab; }
   /* Cross-pane flags shown in BOTH right panes (standardized doc + interpreter):
-       GREEN = a row whose area was changed by resizing its program block (persistent data change)
-       BLUE  = the block currently being selected / dragged / edited (transient active marker)
-     Green is a row fill; blue is a left bar + ring, so an active+changed row shows both. Both keep
-     the row fully visible even though a placed row is otherwise greyed. */
-  table.cons-table tbody tr.cons-row-changed,
-  table.cons-table tbody tr.cons-row-active { opacity: 1; }
-  table.cons-table tbody tr.cons-row-changed td { background-color: #d6efd9 !important; color: #14401b !important; }
-  table.cons-table tbody tr.cons-row-active td { box-shadow: inset 0 0 0 0 transparent; }
-  table.cons-table tbody tr.cons-row-active td:first-child { box-shadow: inset 3px 0 0 0 #2f6db5; }
-  table.cons-table tbody tr.cons-row-active { outline: 1px solid #2f6db5; outline-offset: -1px; }
+       GREEN = a row whose Area was changed by editing/resizing its program block (persistent)
+       BLUE  = the block currently being moused-over / moved / clicked (transient active marker)
+     Both are soft row infills kept UNDER the placed hatch. The BLUE matches the interpreter's
+     hover-cell tone (#cce8ff) and is declared AFTER green so an active row reads blue over green. */
+  table.cons-table tbody tr.cons-row-changed td { background-color: #cdeacf !important; color: #14401b !important; }
+  table.cons-table tbody tr.cons-row-active td { background-color: #cce8ff !important; color: #163a5f !important; }
+  td.cons-cell.cons-area-edited { font-weight: 700; }    /* this row's Area carries a per-room override */
   table.rp-table tbody tr.rp-row-changed td { background-color: #e3f6e6 !important; }
-  table.rp-table tbody tr.rp-row-active td:first-child { box-shadow: inset 3px 0 0 0 #2f6db5; }
-  table.rp-table tbody tr.rp-row-active { outline: 1px solid #2f6db5; outline-offset: -1px; }
+  table.rp-table tbody tr.rp-row-active td { background-color: #cce8ff !important; }
 
   #grid-wrap {
     flex: 1 1 auto;
@@ -634,7 +706,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    height: 100%;
+    height: calc(100% - 35px);   /* leave room for the sticky pane header above */
     padding: 24px;
     color: #bbbbbb;
     font-size: 14px;
@@ -661,7 +733,7 @@
     align-items: center;
     justify-content: center;
     gap: 11px;
-    height: 100%;
+    height: calc(100% - 35px);   /* leave room for the sticky pane header above */
     padding: 24px;
     color: #888888;
   }
@@ -706,7 +778,7 @@
   /* Sheet-name divider — separates blocks from different Excel tabs */
   .rp-sheet-divider {
     position: sticky;
-    top: 0;
+    top: 35px;          /* stick just under the sticky pane header */
     z-index: 3;
     display: flex;
     align-items: center;
@@ -954,6 +1026,31 @@
   .rp-table thead th:hover .rp-del-col { opacity: 1; }
   .rp-del-row:hover, .rp-del-col:hover { background: #fce8e6; color: #c62828; }
 
+  /* ---- KPU (Key Planning Unit) detection flags ---- */
+  .rp-table td.rp-ctrl { width: 44px; min-width: 44px; white-space: nowrap; }
+  .rp-kpu-btn {
+    border: none; background: none; color: #d9b54a; cursor: pointer;
+    width: 16px; height: 16px; line-height: 14px; font-size: 13px; padding: 0;
+    opacity: .3; border-radius: 3px;
+    transition: opacity .12s, color .12s, background .12s;
+  }
+  .rp-table tbody tr:hover .rp-kpu-btn { opacity: .85; }
+  .rp-kpu-btn.on { color: #c79a16; opacity: 1; }
+  .rp-kpu-btn:hover { background: #fff6da; color: #b8860b; opacity: 1; }
+
+  /* a KPU (driver) room is tinted + gold-edged in both right panes */
+  tr.kpu-row > td { background: #fffaf0; }
+  tr.kpu-row > td:first-child { box-shadow: inset 3px 0 0 #e0b94a; }
+  tr.cons-row-kpu > td:first-child { box-shadow: inset 3px 0 0 #e0b94a; }
+
+  /* small "KPU" chip shown on the room-name cell in both panes */
+  .rp-kpu-chip, .cons-kpu-chip {
+    display: inline-block; margin-left: 6px; padding: 0 5px;
+    font-size: 9px; font-weight: 700; letter-spacing: .04em; line-height: 14px;
+    color: #8a6d12; background: #fbeec2; border: 1px solid #e6cf86; border-radius: 8px;
+    vertical-align: middle;
+  }
+
   /* numbered tag on the top-left cell of each queued selection, so a block on the
      left lines up with its section on the right */
   table.sheet td.has-badge { position: relative; }
@@ -987,31 +1084,28 @@
   /* Built from the interpreted data (never the original sheet). Flat, fixed schema,
      export-ready for Revit/Rhino. Two-way bound to the interpreter panel. */
   .cons-wrap { padding: 0; }
-  .cons-head {
-    position: sticky;
-    top: 0;
-    z-index: 4;
-    display: flex;
-    align-items: baseline;
-    gap: 8px;
-    padding: 8px 10px;
-    background: #f5f5f5;
-    border-bottom: 1px solid var(--border);
+
+  /* ---- departmental area summary (NSF → DGSF) above the standardized table ---- */
+  .dept-sum { border-bottom: 2px solid var(--border); background: #fbfcfb; }
+  .dept-sum-head {
+    cursor: pointer; list-style: none;
+    padding: 7px 10px; font-size: 12px; font-weight: 700; color: var(--accent);
+    display: flex; align-items: baseline; gap: 8px;
   }
-  .cons-title { font-size: 13px; font-weight: 700; color: var(--accent); }
-  .cons-sub { font-size: 11px; color: #999; flex: 1 1 auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .cons-export {
-    flex: 0 0 auto;
-    font-size: 11px;
-    font-weight: 600;
-    color: var(--accent);
-    background: #fff;
-    border: 1px solid #c2d8cc;
-    border-radius: 3px;
-    padding: 2px 8px;
-    cursor: pointer;
+  .dept-sum-head::-webkit-details-marker { display: none; }
+  .dept-sum-head::before { content: '\25B8'; font-size: 10px; color: #9bb0a4; }
+  .dept-sum[open] .dept-sum-head::before { content: '\25BE'; }
+  .dept-sum-sub { font-size: 10.5px; font-weight: 400; color: #9aa39d; }
+  table.dept-sum-table { border-collapse: collapse; width: 100%; font-size: 11.5px; }
+  .dept-sum-table th, .dept-sum-table td {
+    border-bottom: 1px solid #eaece9; padding: 4px 10px; text-align: left; white-space: nowrap;
   }
-  .cons-export:hover { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .dept-sum-table th { background: #f1f4f2; font-weight: 600; color: #5a6b61; position: sticky; top: 0; }
+  .dept-sum-table td.cons-num, .dept-sum-table th.cons-num { text-align: right; font-variant-numeric: tabular-nums; }
+  .dept-sum-name { font-weight: 600; color: #2c3a32; }
+  .dept-gross-cell { background: #fff7e6; border: 1px dashed #d9c178; border-radius: 3px; padding: 0 4px; }
+  .dept-gross-cell:hover { background: #fff0cc; }
+  .dept-sum-foot td { font-weight: 700; color: #2c3a32; background: #eef2ef; border-top: 1px solid #d6ddD8; }
 
   table.cons-table {
     border-collapse: collapse;
@@ -1077,6 +1171,7 @@
 </head>
 <body>
 <input id="file" type="file" accept=".xlsx,.xls,.xlsm,.xlsb,.csv,.ods" />
+<input id="proj-file" type="file" accept=".json,.eipx" />
 
 <div id="app">
   <div id="left-pane">
@@ -1092,15 +1187,25 @@
       </svg>
       <span class="drop-sub">click or drag a .xlsx file</span>
     </div>
-    <button id="whole-sheet-btn" type="button" hidden
-            title="Interpret the entire sheet at once — no highlighting needed">
-      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-        <rect x="1.5" y="1.5" width="13" height="13" rx="1.5" stroke="currentColor" stroke-width="1.6"/>
-        <line x1="1.5" y1="6" x2="14.5" y2="6" stroke="currentColor" stroke-width="1.4"/>
-        <line x1="6" y1="6" x2="6" y2="14.5" stroke="currentColor" stroke-width="1.4"/>
-      </svg>
-      <span>Interpret whole sheet</span>
-    </button>
+    <div class="pane-head" id="left-head">
+      <span class="pane-head-title">Original</span>
+      <span class="pane-head-sub" id="left-head-sub"></span>
+      <span class="pane-head-tools">
+        <button id="open-proj-btn" class="pane-btn" type="button"
+                title="Open a previously saved session — restores everything without re-interpreting">&#128193; Open</button>
+        <button id="save-proj-btn" class="pane-btn" type="button" disabled
+                title="Save this session (workbook + interpretation + blocks) to a file — reopening it costs no API credits">&#128190; Save</button>
+        <button id="whole-sheet-btn" class="pane-btn" type="button" hidden
+                title="Interpret the entire sheet at once — no highlighting needed">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+            <rect x="1.5" y="1.5" width="13" height="13" rx="1.5" stroke="currentColor" stroke-width="1.6"/>
+            <line x1="1.5" y1="6" x2="14.5" y2="6" stroke="currentColor" stroke-width="1.4"/>
+            <line x1="6" y1="6" x2="6" y2="14.5" stroke="currentColor" stroke-width="1.4"/>
+          </svg>
+          <span>Interpret sheet</span>
+        </button>
+      </span>
+    </div>
     <div id="grid-wrap"></div>
     <div id="tab-bar">
       <button class="tab-nav" id="tab-prev" title="Scroll tabs left">&#8249;</button>
@@ -1133,6 +1238,7 @@
   </div>
   <div id="right-pane-c"></div>
 </div>
+<div id="toast"></div>
 
 <script>
 (function () {
@@ -1156,10 +1262,17 @@
   const wholeSheetBtn = document.getElementById('whole-sheet-btn');
   const consolidateBtn = document.getElementById('consolidate-btn');
   const visualizeBtn = document.getElementById('visualize-btn');
+  const saveProjBtn = document.getElementById('save-proj-btn');
+  const openProjBtn = document.getElementById('open-proj-btn');
+  const projFileEl  = document.getElementById('proj-file');
+  const toastEl     = document.getElementById('toast');
 
   let workbook = null;
   let currentWs = null;   // the worksheet currently rendered on the left
   let currentSheetName = null; // its name (queued blocks remember which sheet they came from)
+  // raw bytes (base64) + name of the loaded workbook, stashed so a saved project can carry the
+  // original sheet and reopen fully offline — no re-interpretation (no API credits) needed.
+  let currentFileB64 = null, currentFileName = null;
 
   const LOW_CONF = 0.75;  // at/above this a cell stays default-colored (mirrors v1's REVIEW_THRESHOLD)
   const MID_CONF = 0.5;   // [MID_CONF, LOW_CONF) tints yellow; below MID_CONF tints red
@@ -1175,11 +1288,23 @@
   // The interpreted models stay in memory so the user can edit them in place
   // (add/delete rows & columns, change values/titles) and have aggregates recompute.
   let currentResults = null;   // the array last passed to renderInterpretation
+  // per-department planning metadata keyed by department label: { grossing: <factor>, ... }.
+  // Holds the grossing factors lifted from suppressed subtotal lines + any user overrides,
+  // used to compute DGSF in the departmental summary. Persisted in saved projects.
+  let deptMeta = {};
   let consolidatedActive = false;  // the standardized doc (pane B) is live (kept in sync with edits)
   let visualizeActive = false;     // the room blocks (pane C) have been spawned from the standardized doc
   const vizPlaced = new Map();     // row key -> {x, y, w, h, locked?}: placed rows + position/shape
   let vizActiveKey = null;         // the block being selected/dragged/edited — its row flags BLUE in panes A & B
-  const vizAreaChanged = new Set();// source rooms "uid|grp|rid" whose area was changed via a block resize — GREEN
+  let vizHoverKey = null;          // the block currently moused-over — same transient BLUE infill
+  let vizPlusKey = null;           // the selected block showing edge "+" buttons (spacebar) to pull in a room
+  const vizAreaChanged = new Set();// standardized row keys "uid|grp|rid|k" whose area was edited — GREEN
+  // per-instance area overrides: each exploded standardized row owns its own Area (SF). A block
+  // resize or an Area-cell edit writes here, keyed by the full row key, so editing ONE room/block
+  // changes only that row — siblings (other units of the same room) keep the lifted original.
+  const rowAreaOverride = new Map();   // row key "uid|grp|rid|k" -> area number (SF)
+  let vizZoom = 1;                 // program-blocks canvas zoom (1 = 100%); a pure view transform
+  const vizUndo = [], vizRedo = [];// undo/redo stacks of pane-C state snapshots (place/move/resize/remove/sort)
   const vizSrc = key => { const p = String(key).split('|'); return p[0] + '|' + p[1] + '|' + p[2]; };
   let blockUidSeq = 0;         // stable per-block id, used for targeted re-render
   let synthSeq = 0;            // unique ids for user-added rows / columns
@@ -1248,24 +1373,65 @@
     if (e.dataTransfer.files && e.dataTransfer.files[0]) loadFile(e.dataTransfer.files[0]);
   });
 
-  // ----- split-screen partition drag -----
-  // Pane A is the only flex-grow pane; the left pane and panes B/C carry fixed bases. Divider1
-  // and divider2 each resize one fixed pane and let A absorb the slack (its content curtains via
-  // a min-width floor). Divider3 instead trades between its two neighbours B and C (A is already
-  // pinnable to its minimum, which would leave divider3 stuck), so it is always freely moveable.
-  // Every divider keeps a stable far-side anchor mid-drag and every pane keeps MIN_PANE.
+  // ----- split-screen partition drag (with cascading "push") -----
+  // The four panes sit in one flex row — [left] | A | B | C — with A (right-pane-a) the single
+  // flex-grow pane and the other three carrying fixed bases. Dragging ANY divider PUSHES: the pane
+  // on the side you drag toward shrinks first, and once it bottoms out at MIN_PANE the next pane
+  // shrinks too, cascading outward. So the left divider can travel all the way across (collapsing
+  // A, then B, then C to their minimums) instead of stopping at A's minimum — and likewise for the
+  // others, in either direction. Pane widths always sum to the constant pane region, so nothing
+  // overflows. (Pushed neighbours stay where they're shoved; drag their own divider to reopen them.)
   const MIN_PANE = 140;
-  let dividing = false, dividing2 = false, dividing3 = false;
+  let activeDivider = 0;        // 1 | 2 | 3 while a divider is being dragged, else 0
+  let dragState = null;         // { appLeft, w:[L,A,B,C], dW:[d1,d2,d3] } captured at mousedown
+
+  // current pane widths from layout (re-read at each drag start, so this stays in sync with
+  // maximize / openPane* / sizeInterpretedWidth, which set flex directly)
+  function measurePanes() {
+    return [leftEl, rightEl, rightBEl, rightCEl].map(el => el.getBoundingClientRect().width);
+  }
+  // write widths back: left + B + C get fixed bases; A (flex-grow) fills the remainder, which
+  // equals w[1] because the four widths always sum to the constant pane region.
+  function applyPaneWidths(w) {
+    leftEl.style.flexBasis = Math.round(w[0]) + 'px';
+    rightBEl.style.flex = '0 0 ' + Math.round(w[2]) + 'px';
+    rightCEl.style.flex = '0 0 ' + Math.round(w[3]) + 'px';
+  }
+  // move the boundary between pane k-1 and pane k by `delta` px, pushing neighbours through their
+  // minimums: dragging right (delta>0) grows pane k-1 and shrinks k, k+1, … in turn; dragging left
+  // grows pane k and shrinks k-1, k-2, …. Width that can't be absorbed (everything at MIN) caps it.
+  function pushBoundary(w, k, delta) {
+    if (delta > 0) {
+      let need = delta;
+      for (let i = k; i <= 3 && need > 0.5; i++) { const give = Math.min(need, w[i] - MIN_PANE); if (give > 0) { w[i] -= give; need -= give; } }
+      w[k - 1] += delta - need;
+    } else if (delta < 0) {
+      let need = -delta;
+      for (let i = k - 1; i >= 0 && need > 0.5; i--) { const give = Math.min(need, w[i] - MIN_PANE); if (give > 0) { w[i] -= give; need -= give; } }
+      w[k] += (-delta) - need;
+    }
+  }
+  // screen-X (relative to appLeft) of divider k's centre, derived from the current pane widths:
+  // sum of the panes left of it, the dividers left of it, plus half of this divider
+  function boundaryX(w, dW, k) {
+    let x = 0;
+    for (let i = 0; i < k; i++) x += w[i];
+    for (let j = 0; j < k - 1; j++) x += dW[j];
+    return x + dW[k - 1] / 2;
+  }
 
   function startDivide(which, el) {
     return e => {
       if (e.button !== 0) return;
       e.preventDefault();
-      if (which === 1) dividing = true;
-      else if (which === 2) dividing2 = true;
-      else dividing3 = true;
+      activeDivider = which;
       maximizedPanel = null;
       leftEl.style.transition = rightBEl.style.transition = rightCEl.style.transition = '';
+      dragState = {
+        appLeft: appEl.getBoundingClientRect().left,
+        w: measurePanes(),
+        dW: [divEl.offsetWidth, div2El.offsetWidth, div3El.offsetWidth]
+      };
       el.classList.add('dragging');
       document.body.style.cursor = 'col-resize';
     };
@@ -1275,42 +1441,17 @@
   div3El.addEventListener('mousedown', startDivide(3, div3El));
 
   window.addEventListener('mousemove', e => {
-    if (dividing) {
-      const rect = appEl.getBoundingClientRect();
-      const max = rect.width - divEl.offsetWidth - MIN_PANE
-        - div2El.offsetWidth - rightBEl.offsetWidth - div3El.offsetWidth - rightCEl.offsetWidth;
-      let left = e.clientX - rect.left;
-      left = Math.max(MIN_PANE, Math.min(max, left));
-      leftEl.style.flexBasis = left + 'px';
-    }
-    if (dividing2) {
-      // pane B sits between divider2 and divider3; divider3/pane C stay put while A absorbs.
-      const bRight = div3El.getBoundingClientRect().left;      // pane B's right edge (stable)
-      const paneALeft = rightEl.getBoundingClientRect().left;  // pane A's left edge (stable)
-      const max = bRight - paneALeft - MIN_PANE - div2El.offsetWidth;
-      let bWidth = bRight - e.clientX;
-      bWidth = Math.max(MIN_PANE, Math.min(max, bWidth));
-      rightBEl.style.flex = '0 0 ' + bWidth + 'px';
-    }
-    if (dividing3) {
-      // divider3 splits panes B and C (its two neighbours): pane C grows by shrinking pane B,
-      // so it stays freely moveable even when pane A is pinned at its minimum. The B+C region
-      // (from divider2's right edge to the app's right) is constant, so pane A and the left pane
-      // never move. Both B and C keep MIN_PANE — pane C slides over the shrinking standardized doc.
-      const appRight = appEl.getBoundingClientRect().right;
-      const regionLeft = div2El.getBoundingClientRect().right;     // pane B's left edge (stable)
-      const regionWidth = appRight - regionLeft;                   // pane B + divider3 + pane C
-      let cWidth = appRight - e.clientX;
-      cWidth = Math.max(MIN_PANE, Math.min(regionWidth - div3El.offsetWidth - MIN_PANE, cWidth));
-      rightCEl.style.flex = '0 0 ' + cWidth + 'px';
-      rightBEl.style.flex = '0 0 ' + (regionWidth - div3El.offsetWidth - cWidth) + 'px';
-    }
+    if (!activeDivider || !dragState) return;
+    const { appLeft, w, dW } = dragState;
+    const target = e.clientX - appLeft;                  // where the user wants this divider's centre
+    pushBoundary(w, activeDivider, target - boundaryX(w, dW, activeDivider));
+    applyPaneWidths(w);
   });
 
   window.addEventListener('mouseup', () => {
-    if (dividing)  { dividing = false;  divEl.classList.remove('dragging'); }
-    if (dividing2) { dividing2 = false; div2El.classList.remove('dragging'); }
-    if (dividing3) { dividing3 = false; div3El.classList.remove('dragging'); }
+    if (!activeDivider) return;
+    [divEl, div2El, div3El][activeDivider - 1].classList.remove('dragging');
+    activeDivider = 0; dragState = null;
     document.body.style.cursor = '';
   });
 
@@ -1389,8 +1530,18 @@
 
   function loadFile(file) {
     const reader = new FileReader();
-    reader.onload = ev => {
-      const data = new Uint8Array(ev.target.result);
+    reader.onload = ev => { applyWorkbook(ev.target.result, file.name); };
+    reader.readAsArrayBuffer(file);
+  }
+
+  // Read a workbook from raw bytes and reset all session state to a fresh load. Shared by
+  // file-drop/picker (loadFile) and project restore, so both land in an identical clean state
+  // before any saved interpretation is overlaid on top.
+  function applyWorkbook(arrayBuffer, name) {
+    currentFileB64 = abToB64(arrayBuffer);   // stash the original bytes for Save
+    currentFileName = name || 'workbook.xlsx';
+    {
+      const data = new Uint8Array(arrayBuffer);
       workbook = XLSX.read(data, {
         type: 'array',
         cellStyles: true,
@@ -1399,12 +1550,19 @@
         cellDates: true
       });
       dropEl.classList.add('hidden');
+      const leftSub = document.getElementById('left-head-sub');
+      if (leftSub) leftSub.textContent = currentFileName;   // show the loaded file in the pane header
       wholeSheetBtn.hidden = false;   // the no-highlight path is now available
       consolidatedActive = false;     // a fresh workbook clears the standardized doc
       visualizeActive = false;        // ...and its visualization
       vizPlaced.clear();              // ...and which rows were placed as blocks
       vizActiveKey = null;            // ...and any active-block selection
+      vizHoverKey = null;             // ...and any hover link
+      vizPlusKey = null;              // ...and any edge-add mode
       vizAreaChanged.clear();         // ...and any resize-driven area-change flags
+      rowAreaOverride.clear();        // ...and any per-instance area overrides
+      vizZoom = 1;                    // ...reset the canvas zoom
+      vizUndo.length = vizRedo.length = 0;   // ...and the pane-C undo history
       rightBMessage('The standardized program will appear here.\n\nInterpret your sheet, review/correct it in the middle panel, then click the → arrow on the divider to its left.');
       rightCMessage('Room blocks will appear here.\n\nBuild the standardized program first, then click the ✦ star on the divider to its left to visualize it.');
       pendingBlocks = [];          // a fresh workbook starts with an empty queue
@@ -1412,10 +1570,121 @@
       showSheet(workbook.SheetNames[0]);
       updateTabCounts();
       updateSubmitButton();
-      rightMessage('Two ways to interpret:\n\n• Click “Interpret whole sheet” (top-right) to send the entire sheet at once.\n\n• Or drag to highlight a block, press Enter to queue it (Shift-drag merges touching blocks), then hit → to interpret your selections.');
-    };
-    reader.readAsArrayBuffer(file);
+      rightMessage('Two ways to interpret:\n\n• Click “Interpret sheet” in the Original header to send the entire sheet at once.\n\n• Or drag to highlight a block, press Enter to queue it (Shift-drag merges touching blocks), then hit → to interpret your selections.');
+    }
+    updateProjToolsState();
   }
+
+  // ===================================================================
+  // Save / Open a project — the whole session (workbook bytes + interpreted models +
+  // standardized + blocks state) round-trips through one JSON file, so reopening it
+  // restores everything WITHOUT another LLM call (no API credits spent on a reload).
+  // ===================================================================
+  const PROJ_FORMAT = 'excel-interpreterv2-project';
+
+  // ArrayBuffer <-> base64 (chunked so a big workbook doesn't blow the call stack)
+  function abToB64(buf) {
+    const bytes = new Uint8Array(buf); let bin = ''; const CH = 0x8000;
+    for (let i = 0; i < bytes.length; i += CH) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CH));
+    return btoa(bin);
+  }
+  function b64ToU8(b64) {
+    const bin = atob(b64); const u8 = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+    return u8;
+  }
+
+  let toastTimer = null;
+  function toast(msg, isError) {
+    if (!toastEl) return;
+    toastEl.textContent = msg;
+    toastEl.classList.toggle('toast-error', !!isError);
+    toastEl.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2600);
+  }
+
+  // Save lights up only once there's an interpretation worth keeping.
+  function updateProjToolsState() {
+    if (saveProjBtn) saveProjBtn.disabled = !(currentFileB64 && currentResults && currentResults.length);
+  }
+
+  function saveProject() {
+    if (!currentFileB64 || !currentResults || !currentResults.length) {
+      toast('Nothing to save yet — interpret a sheet first.', true); return;
+    }
+    const proj = {
+      format: PROJ_FORMAT,
+      version: 1,
+      savedAt: new Date().toISOString(),
+      fileName: currentFileName,
+      fileB64: currentFileB64,
+      currentSheetName: currentSheetName,
+      consolidatedActive: consolidatedActive,
+      visualizeActive: visualizeActive,
+      results: currentResults,
+      deptMeta: deptMeta,
+      viz: {
+        placed: [...vizPlaced.entries()],
+        areaChanged: [...vizAreaChanged],
+        areaOverride: [...rowAreaOverride.entries()],
+        zoom: vizZoom
+      }
+    };
+    // a Set (e.g. model.gaps) serializes as {__set:[...]} and revives on load
+    const json = JSON.stringify(proj, (k, v) => (v instanceof Set ? { __set: [...v] } : v));
+    const base = (currentFileName || 'project').replace(/\.[^.]+$/, '');
+    downloadBlob(new Blob([json], { type: 'application/json' }), base + '.eipx.json');
+    toast('Saved “' + base + '.eipx.json”');
+  }
+
+  function openProjectFile(file) {
+    const reader = new FileReader();
+    reader.onload = ev => {
+      let proj;
+      try {
+        proj = JSON.parse(ev.target.result, (k, v) => (v && v.__set ? new Set(v.__set) : v));
+      } catch (err) { toast('Could not read project file — not valid JSON.', true); return; }
+      if (!proj || proj.format !== PROJ_FORMAT || !proj.fileB64) {
+        toast('That doesn’t look like a saved project.', true); return;
+      }
+      try { restoreProject(proj); toast('Opened “' + (proj.fileName || 'project') + '” — no API credits used.'); }
+      catch (err) { console.error(err); toast('Could not restore project: ' + err.message, true); }
+    };
+    reader.readAsText(file);
+  }
+
+  function restoreProject(proj) {
+    // 1) rebuild the original workbook + reset to a clean load (clears viz maps / flags)
+    applyWorkbook(b64ToU8(proj.fileB64).buffer, proj.fileName);
+    // 2) overlay the saved viz/standardized state BEFORE rendering, so renderInterpretation's
+    //    syncDerivedPanes redraws panes B + C in their saved state
+    consolidatedActive = !!proj.consolidatedActive;
+    visualizeActive = !!proj.visualizeActive;
+    deptMeta = proj.deptMeta || {};
+    const v = proj.viz || {};
+    vizPlaced.clear(); (v.placed || []).forEach(([k, p]) => vizPlaced.set(k, p));
+    vizAreaChanged.clear(); (v.areaChanged || []).forEach(k => vizAreaChanged.add(k));
+    rowAreaOverride.clear(); (v.areaOverride || []).forEach(([k, n]) => rowAreaOverride.set(k, n));
+    // 3) restore the interpreted models — this re-renders pane A and (via syncDerivedPanes) B + C
+    renderInterpretation(proj.results || []);
+    // 4) show the sheet the user was last on, then open whichever derived panes are live
+    if (proj.currentSheetName && workbook.Sheets[proj.currentSheetName]) showSheet(proj.currentSheetName);
+    if (consolidatedActive) openPaneB();
+    if (visualizeActive) { renderVisualize(); openPaneC(); }
+    setVizZoom(v.zoom || 1);
+    updateConsolidateButton();
+    updateVisualizeButton();
+    updateProjToolsState();
+  }
+
+  saveProjBtn.addEventListener('click', e => { e.preventDefault(); saveProject(); });
+  openProjBtn.addEventListener('click', e => { e.preventDefault(); projFileEl.click(); });
+  projFileEl.addEventListener('change', e => {
+    const f = e.target.files && e.target.files[0];
+    if (f) openProjectFile(f);
+    projFileEl.value = '';
+  });
 
   // ----- sheet tabs -----
   function updateTabNav() {
@@ -2219,7 +2488,7 @@
   function showProgress(total) {
     progTotal = total; progCompleted = 0; progBytesAtBlock = 0; progFrac = 0;
     const many = total > 1;
-    rightEl.innerHTML =
+    rightEl.innerHTML = paneHeadAHtml('interpreting…') +
       '<div class="rp-progress" role="status" aria-live="polite">' +
         '<div class="rp-progress-label">Interpreting' +
           (many ? ' <span class="rp-progress-count">0 / ' + total + '</span>' : ' …') +
@@ -2398,6 +2667,16 @@
   }
 
   // ---- Stage C: render one section per queued block on the right ----
+  // Unified pane-A (Interpreted) header — title at the left, a short status at the right.
+  // Pane A has no pane-wide buttons: every action here is inline (double-click to edit,
+  // hover for ×, the ＋ controls), so the tools slot stays empty by design.
+  function paneHeadAHtml(sub) {
+    return '<div class="pane-head">' +
+      '<span class="pane-head-title">Interpreted</span>' +
+      '<span class="pane-head-sub">' + escapeHtml(sub || '') + '</span>' +
+      '</div>';
+  }
+
   function renderInterpretation(results) {
     clearCrosshair();
     // keep the models around so the panel stays editable after first render
@@ -2415,6 +2694,8 @@
     });
 
     const h = [];
+    h.push(paneHeadAHtml(results.length + ' block' + (results.length === 1 ? '' : 's') +
+      ' · double-click any cell to edit'));
     h.push('<div class="rp-inner">');
 
     sheetOrder.forEach(sheet => {
@@ -2442,6 +2723,7 @@
     // a fresh interpretation refreshes the standardized doc (if the user has built it)
     updateConsolidateButton();
     syncDerivedPanes();
+    updateProjToolsState();   // Save lights up now that there's an interpretation to keep
   }
 
   // HTML for a single block: a header (number + range) and its grouped tables.
@@ -2512,7 +2794,10 @@
         h.push('<tr><td class="rp-emptyrow" colspan="' + (cols.length + 1) + '">No rows in this group.</td></tr>');
       }
       g.rooms.forEach(room => {
-        h.push('<tr data-rid="' + escapeHtml(String(room.rid)) + '" data-conf="' + confAttr(room.confidence) + '">');
+        const kpu = isKpuRoom(model, room);                    // auto-detected, or a forced override
+        const kpuAuto = kpu && typeof room.kpu !== 'boolean';   // detected vs user-forced
+        const rowCls = kpu ? ' class="kpu-row"' : '';
+        h.push('<tr data-rid="' + escapeHtml(String(room.rid)) + '" data-conf="' + confAttr(room.confidence) + '"' + rowCls + '>');
         cols.forEach(c => {
           const cell = room.fields[c.letter];
           const colAttr = ' data-col="' + escapeHtml(c.letter) + '"';
@@ -2536,12 +2821,21 @@
           const conf = edited ? null : combineConf(c.confidence, room.confidence);
           let inner = valSpan + escapeHtml(String(cell.expanded != null ? cell.expanded : cell.value)) + '</span>';
           if (cell.expanded != null) inner += '<span class="rp-raw">was &ldquo;' + escapeHtml(String(cell.value)) + '&rdquo;</span>';
+          // flag the KPU on its name cell so it's visibly listed as a Key Planning Unit
+          if (kpu && consRole(c.field) === 'name')
+            inner += '<span class="rp-kpu-chip" title="Key Planning Unit' + (kpuAuto ? ' (auto-detected)' : '') + '">KPU</span>';
           const coordAttr = cell.coord ? ' data-coord="' + cell.coord + '"' : '';
           const titleAttr = cell.coord ? ' title="' + cell.coord + '"' : '';
           h.push('<td class="' + confClass(conf) + (edited ? ' cell-edited' : '') + '"' + colAttr + coordAttr +
             ' data-conf="' + confAttr(conf) + '"' + titleAttr + '>' + inner + '</td>');
         });
-        h.push('<td class="rp-ctrl"><button class="rp-del-row" data-act="del-row" title="Delete row">&times;</button></td>');
+        h.push('<td class="rp-ctrl">');
+        h.push('<button class="rp-kpu-btn' + (kpu ? ' on' : '') + '" data-act="kpu-toggle" title="' +
+          (kpu ? ('Key Planning Unit' + (kpuAuto ? ' (auto-detected)' : '') + ' — click to unset')
+               : 'Mark as a Key Planning Unit (KPU) — anchors the layout in Program Blocks') +
+          '">' + (kpu ? '&#9733;' : '&#9734;') + '</button>');
+        h.push('<button class="rp-del-row" data-act="del-row" title="Delete row">&times;</button>');
+        h.push('</td>');
         h.push('</tr>');
       });
       h.push('</tbody>');
@@ -2601,7 +2895,7 @@
 
   function applyEdit(el, kind, text) {
     // a pane-B (consolidated) edit writes back into the model, not via .rp-block lookup
-    if (kind === 'cons-cell' || kind === 'cons-dept') { applyConsolidatedEdit(el, kind, text); return; }
+    if (kind === 'cons-cell' || kind === 'cons-dept' || kind === 'cons-area' || kind === 'dept-gross') { applyConsolidatedEdit(el, kind, text); return; }
     const uid = blockUidOf(el);
     const res = findRes(uid);
     if (!res) return;
@@ -2661,6 +2955,37 @@
     const res = findRes(uid); if (!res) return;
     const g = res.model.groups[gi]; if (!g) return;
     g.rooms = g.rooms.filter(r => String(r.rid) !== String(rid));
+    rerenderBlock(uid);
+  }
+
+  // ---- KPU (Key Planning Unit) detection ----
+  // KPUs are the driver rooms of a healthcare department (exam, ED bay, OR, bed, imaging). They
+  // are AUTO-DETECTED from the room name (kpu-rules.js `match` keywords) and flagged in panes A+B.
+  // No rooms are ever invented — auto-population in Program Blocks ("KPUs First") simply ARRANGES
+  // the real interpreted rooms around each KPU anchor. The star lets the user force a room's KPU
+  // status on/off (stored as a boolean on room.kpu), overriding the auto guess.
+  function roomNameLetter(model) {
+    const c = (model.columns || []).find(cc => consRole(cc.field) === 'name');
+    return c ? c.letter : null;
+  }
+  function detectKpuType(model, room) {
+    const nl = roomNameLetter(model);
+    const nm = nl ? consText(room.fields[nl]) : '';
+    return (window.matchKpuRule && window.matchKpuRule(nm)) || null;
+  }
+  // effective KPU status: an explicit boolean override wins, else auto-detection from the name
+  function isKpuRoom(model, room) {
+    if (!room) return false;
+    if (typeof room.kpu === 'boolean') return room.kpu;
+    return !!detectKpuType(model, room);
+  }
+  // star toggles the room's KPU designation, overriding auto-detection
+  function toggleKpu(uid, gi, rid) {
+    const res = findRes(uid); if (!res) return;
+    const g = res.model.groups[gi]; if (!g) return;
+    const room = g.rooms.find(r => String(r.rid) === String(rid));
+    if (!room) return;
+    room.kpu = !isKpuRoom(res.model, room);   // flip the effective state into an explicit override
     rerenderBlock(uid);
   }
 
@@ -2770,6 +3095,7 @@
     const rows = [];
     const extraOrder = [];          // standardized extra-column labels, first-seen order
     let hasZone = false;
+    const emittedKeys = new Set();  // every row key produced this build — used to prune stale overrides
 
     (currentResults || []).forEach(res => {
       if (res.error || !res.model || !res.model.groups) return;
@@ -2808,17 +3134,27 @@
 
           const extraVals = {};
           extras.forEach(x => { extraVals[x.label] = { cell: room.fields[x.letter], letter: x.letter }; });
+          const roomIsKpu = isKpuRoom(model, room);   // KPU flag carries onto every exploded instance
 
           for (let k = 1; k <= n; k++) {
+            // stable identity of one exploded instance — links a standardized row to its
+            // program block (pane C) so the doc can grey placed rows and re-render in sync
+            const key = res.uid + '|' + gi + '|' + room.rid + '|' + k;
+            // per-instance area: a user override (block resize / Area-cell edit) wins over the
+            // lifted room area, so each exploded row is independent. Total follows the row's area.
+            const ov = rowAreaOverride.has(key) ? rowAreaOverride.get(key) : null;
+            const instArea = (ov != null) ? ov : perUnitArea;
+            let instTotal = null;
+            if (instArea != null) instTotal = instArea;
+            else if (lumpTotal != null) instTotal = lumpTotal / n;
+            emittedKeys.add(key);
             rows.push({
               uid: res.uid, grp: gi, rid: room.rid, department: g.label,
-              // stable identity of one exploded instance — links a standardized row to its
-              // program block (pane C) so the doc can grey placed rows and re-render in sync
-              key: res.uid + '|' + gi + '|' + room.rid + '|' + k,
+              key: key, kpu: roomIsKpu,
               name:  { cell: nameCell, letter: roleLetter.name || null, k: k, n: n },
               zone:  { cell: zoneCell, letter: roleLetter.zone || null },
-              area:  { cell: areaCell, letter: roleLetter.area || null, num: perUnitArea },
-              total: { num: rowTotal, derived: true },
+              area:  { cell: areaCell, letter: roleLetter.area || null, num: instArea, overridden: ov != null },
+              total: { num: instTotal, derived: true },
               extras: extraVals
             });
           }
@@ -2834,7 +3170,64 @@
       r.id = p + '-' + String(seq[p]).padStart(3, '0');
     });
 
+    // drop per-instance overrides for rows that no longer exist (e.g. qty reduced upstream)
+    [...rowAreaOverride.keys()].forEach(k => { if (!emittedKeys.has(k)) rowAreaOverride.delete(k); });
+
     return { rows, extraOrder, hasZone };
+  }
+
+  // ---- departmental area summary: NSF → DGSF via an editable grossing factor ----
+  // Healthcare programs are sized in NSF then grossed up to Departmental Gross SF (DGSF).
+  // We sum the standardized per-room areas into NSF per department and apply a grossing
+  // factor (kept per-department in deptMeta, editable inline; this is the core program deliverable).
+  const DEFAULT_GROSSING = 1.5;   // typical healthcare departmental net-to-gross seed default
+
+  function buildDeptSummary(data) {
+    const order = [], by = {};
+    data.rows.forEach(r => {
+      const d = r.department || '(unassigned)';
+      if (!(d in by)) { by[d] = { dept: d, nsf: 0, rooms: 0 }; order.push(d); }
+      by[d].rooms++;
+      if (r.total && r.total.num != null) by[d].nsf += r.total.num;
+    });
+    let totNsf = 0, totDgsf = 0;
+    const list = order.map(d => {
+      const e = by[d];
+      e.grossing = (deptMeta[d] && deptMeta[d].grossing) ? deptMeta[d].grossing : DEFAULT_GROSSING;
+      e.dgsf = e.nsf * e.grossing;
+      totNsf += e.nsf; totDgsf += e.dgsf;
+      return e;
+    });
+    return { list, totNsf, totDgsf };
+  }
+
+  function deptSummaryHtml(data) {
+    const s = buildDeptSummary(data);
+    if (!s.list.length) return '';
+    const h = [];
+    h.push('<details class="dept-sum" open><summary class="dept-sum-head">Departmental Area Summary' +
+      '<span class="dept-sum-sub">net SF · grossing factor · departmental gross SF</span></summary>');
+    h.push('<table class="dept-sum-table"><thead><tr>' +
+      '<th>Department</th><th class="cons-num">Rooms</th><th class="cons-num">NSF</th>' +
+      '<th class="cons-num">Grossing</th><th class="cons-num">DGSF</th><th class="cons-num">% of DGSF</th>' +
+      '</tr></thead><tbody>');
+    s.list.forEach(e => {
+      const pct = s.totDgsf > 0 ? Math.round(e.dgsf / s.totDgsf * 100) : 0;
+      h.push('<tr><td class="dept-sum-name">' + escapeHtml(e.dept) + '</td>' +
+        '<td class="cons-num">' + e.rooms + '</td>' +
+        '<td class="cons-num">' + fmtNum(e.nsf) + '</td>' +
+        '<td class="cons-num"><span class="cons-edit dept-gross-cell" data-edit="dept-gross" data-dept="' +
+          escapeHtml(e.dept) + '" title="Editable net-to-gross factor for this department">' +
+          e.grossing.toFixed(2) + '</span></td>' +
+        '<td class="cons-num">' + fmtNum(Math.round(e.dgsf)) + '</td>' +
+        '<td class="cons-num">' + pct + '%</td></tr>');
+    });
+    h.push('</tbody><tfoot><tr class="dept-sum-foot">' +
+      '<td>TOTAL</td><td class="cons-num"></td><td class="cons-num">' + fmtNum(s.totNsf) + '</td>' +
+      '<td class="cons-num">' + (s.totNsf > 0 ? (s.totDgsf / s.totNsf).toFixed(2) : '') + '</td>' +
+      '<td class="cons-num">' + fmtNum(Math.round(s.totDgsf)) + '</td><td class="cons-num">100%</td>' +
+      '</tr></tfoot></table></details>');
+    return h.join('');
   }
 
   function consColumns(data) {
@@ -2861,12 +3254,16 @@
     const cols = consColumns(data);
     const h = [];
     h.push('<div class="cons-wrap">');
-    h.push('<div class="cons-head">');
-    h.push('<span class="cons-title">Standardized Program</span>');
-    h.push('<span class="cons-sub">' + data.rows.length + ' rooms · from interpreted data</span>');
-    h.push('<button class="cons-export" data-cons-export="xlsx" title="Download .xlsx (Excel / Revit / Rhino)">&#8595; XLSX</button>');
-    h.push('<button class="cons-export" data-cons-export="csv" title="Download .csv">&#8595; CSV</button>');
+    h.push('<div class="pane-head">');
+    h.push('<span class="pane-head-title">Standardized Program</span>');
+    h.push('<span class="pane-head-sub">' + data.rows.length + ' rooms · from interpreted data</span>');
+    h.push('<span class="pane-head-tools">');
+    h.push('<button class="pane-btn" data-cons-export="xlsx" title="Download .xlsx (Excel / Revit / Rhino)">&#8595; XLSX</button>');
+    h.push('<button class="pane-btn" data-cons-export="csv" title="Download .csv">&#8595; CSV</button>');
+    h.push('</span>');
     h.push('</div>');
+
+    h.push(deptSummaryHtml(data));   // NSF → DGSF rollup by department (editable grossing)
 
     h.push('<table class="cons-table"><thead><tr>');
     cols.forEach(c => h.push('<th class="' + (c.numeric ? 'cons-num' : '') + '">' + escapeHtml(c.label) + '</th>'));
@@ -2878,7 +3275,11 @@
       // a row already drawn as a program block (pane C) is greyed out here; an un-placed row is
       // draggable into pane C to visualize it (see the rightBEl dragstart / rightCEl drop wiring)
       const placed = vizPlaced.has(r.key);
-      const cls = placed ? ' class="cons-row-placed"' : (consolidatedActive ? ' class="cons-row-draggable"' : '');
+      const classes = [];
+      if (placed) classes.push('cons-row-placed');
+      else if (consolidatedActive) classes.push('cons-row-draggable');
+      if (r.kpu) classes.push('cons-row-kpu');               // flag KPUs in the standardized program
+      const cls = classes.length ? ' class="' + classes.join(' ') + '"' : '';
       const drag = (!placed && consolidatedActive) ? ' draggable="true"' : '';
       h.push('<tr data-uid="' + escapeHtml(r.uid) + '" data-grp="' + r.grp + '" data-rid="' +
         escapeHtml(String(r.rid)) + '" data-key="' + escapeHtml(r.key) + '"' + cls + drag + '>');
@@ -2914,29 +3315,55 @@
     if (c.key === 'qty') return '<td class="cons-qty-one">' + escapeHtml(consQtyLabel(r)) + '</td>';
     if (c.key === 'total') {
       const txt = r.total.num != null ? fmtNum(r.total.num) : '';
-      return '<td class="cons-derived cons-num"' + (txt ? ' title="standardized total (per unit)"' : '') + '>' + escapeHtml(txt) + '</td>';
+      return '<td class="cons-derived cons-num"' + (txt ? ' title="standardized total (this room)"' : '') + '>' + escapeHtml(txt) + '</td>';
     }
-    // editable value cells — they write back to the single underlying model room, so an
+    // Area (SF) is PER-INSTANCE: editing it (or resizing its block) sets an override for just this
+    // row, so it never touches sibling units. Shows the override when present, else the lifted area.
+    if (c.key === 'area') {
+      const txt = r.area.num != null ? fmtNum(r.area.num) : '';
+      const cls = 'cons-cell cons-num' + (r.area.overridden ? ' cons-area-edited' : '') + (txt === '' ? ' cons-cell-blank' : '');
+      return '<td class="' + cls + '" title="per-room area — edit or resize its block to change just this room">' +
+        '<span class="cons-edit" data-edit="cons-area">' + escapeHtml(txt) + '</span></td>';
+    }
+    // other editable value cells — they write back to the single underlying model room, so an
     // edit on any one exploded instance updates all of them on the next rebuild.
-    let field, numeric = false;
+    let field;
     if (c.key === 'name') field = r.name;
     else if (c.key === 'zone') field = r.zone;
-    else if (c.key === 'area') { field = r.area; numeric = true; }
     else field = r.extras[c.label];                                          // extra:<label>
-    const numCls = numeric ? ' cons-num' : '';
-    if (!field || !field.letter) return '<td class="cons-cell-empty' + numCls + '"></td>';
+    if (!field || !field.letter) return '<td class="cons-cell-empty"></td>';
     const missing = isMissingCell(field.cell);
-    const disp = numeric ? (field.num != null ? fmtNum(field.num) : consText(field.cell)) : consText(field.cell);
-    return '<td class="cons-cell' + (missing ? ' cons-cell-blank' : '') + numCls + '" data-col="' + escapeHtml(field.letter) + '">' +
-      '<span class="cons-edit" data-edit="cons-cell" data-col="' + escapeHtml(field.letter) + '">' + escapeHtml(String(disp)) + '</span></td>';
+    const disp = consText(field.cell);
+    const kpuChip = (c.key === 'name' && r.kpu) ? '<span class="cons-kpu-chip" title="Key Planning Unit">KPU</span>' : '';
+    return '<td class="cons-cell' + (missing ? ' cons-cell-blank' : '') + '" data-col="' + escapeHtml(field.letter) + '">' +
+      '<span class="cons-edit" data-edit="cons-cell" data-col="' + escapeHtml(field.letter) + '">' + escapeHtml(String(disp)) + '</span>' + kpuChip + '</td>';
   }
   // "k of N" (or "1") — the per-instance designation shown in the Qty column
   function consQtyLabel(r) { return (r.name.n > 1) ? (r.name.k + ' of ' + r.name.n) : '1'; }
 
-  // ---- write a pane-B edit straight back into the interpreted model ----
+  // ---- write a pane-B edit: Area is per-instance (override); everything else writes the model ----
   function applyConsolidatedEdit(el, kind, text) {
     const tr = el.closest('tr');
     if (!tr) return;
+
+    // departmental grossing factor (in the area summary) — stored per department, drives DGSF
+    if (kind === 'dept-gross') {
+      const dept = el.dataset.dept || '';
+      const v = parseConsNum(text);
+      if (!deptMeta[dept]) deptMeta[dept] = {};
+      if (v != null && v > 0) deptMeta[dept].grossing = v; else delete deptMeta[dept].grossing;
+      renderConsolidated();
+      return;
+    }
+
+    // Area (SF) — set this ONE row's override, never the shared model cell, so siblings are
+    // untouched. Keep its block (pane C) in sync by rescaling its footprint to the new area.
+    if (kind === 'cons-area') {
+      const key = tr.dataset.key;
+      setRowArea(key, parseConsNum(text));
+      return;
+    }
+
     const res = findRes(tr.dataset.uid);
     if (!res) return;
     const g = res.model.groups[+tr.dataset.grp];
@@ -2951,6 +3378,35 @@
       setCellValue(room, letter, text);                // same write path as a pane-A cell edit
     }
     rerenderBlock(res.uid);   // refreshes pane A; rerenderBlock also rebuilds pane B when active
+  }
+
+  // parse a typed area into a positive number, or null (blank/invalid → revert to the lifted area)
+  function parseConsNum(text) {
+    const v = String(text).trim().replace(/,/g, '');
+    return (v !== '' && /^-?(\d+\.?\d*|\.\d+)$/.test(v)) ? Number(v) : null;
+  }
+  // set (or clear) one standardized row's per-instance Area override + keep its block sized to match
+  function setRowArea(key, newSF) {
+    const before = buildConsolidated().rows.find(r => r.key === key);
+    const oldSF = before && before.area ? before.area.num : null;
+    if (newSF != null && newSF > 0) {
+      rowAreaOverride.set(key, newSF);
+      vizAreaChanged.add(key);
+      // rescale the placed block's footprint to the new area (preserve aspect), so block ⇄ row agree
+      const ent = vizPlaced.get(key);
+      if (ent && ent.w && ent.h && oldSF && oldSF > 0) {
+        const s = Math.sqrt(newSF / oldSF);
+        vizPlaced.set(key, Object.assign({}, ent, {
+          w: Math.max(MINW_R, Math.round(ent.w * s)),
+          h: Math.max(MINH_R, Math.round(ent.h * s))
+        }));
+      }
+    } else {                 // blank/invalid clears the override → row reverts to the lifted area
+      rowAreaOverride.delete(key);
+      vizAreaChanged.delete(key);
+    }
+    if (consolidatedActive) renderConsolidated();   // recompute Area/Total + grand total, repaint green
+    if (visualizeActive) renderVisualize();         // block reflects the new size
   }
 
   // ---- export the standardized doc (xlsx via SheetJS, or csv) ----
@@ -3024,7 +3480,9 @@
     }
   }
   function rightBMessage(msg) {
-    rightBEl.innerHTML = '<div class="rp-empty">' + escapeHtml(msg) + '</div>';
+    rightBEl.innerHTML = '<div class="pane-head"><span class="pane-head-title">Standardized Program</span>' +
+      '<span class="pane-head-sub"></span></div>' +
+      '<div class="rp-empty">' + escapeHtml(msg) + '</div>';
   }
 
   consolidateBtn.addEventListener('mousedown', e => { e.stopPropagation(); });  // don't start a divider2 drag
@@ -3047,7 +3505,9 @@
   ];
 
   function rightCMessage(msg) {
-    rightCEl.innerHTML = '<div class="rp-empty">' + escapeHtml(msg) + '</div>';
+    rightCEl.innerHTML = '<div class="pane-head"><span class="pane-head-title">Program Blocks</span>' +
+      '<span class="pane-head-sub"></span></div>' +
+      '<div class="rp-empty">' + escapeHtml(msg) + '</div>';
   }
 
   function updateVisualizeButton() {
@@ -3086,8 +3546,10 @@
     const byKey = new Map(data.rows.map(r => [r.key, r]));
     [...vizPlaced.keys()].forEach(k => { if (!byKey.has(k)) vizPlaced.delete(k); });  // prune stale
     if (vizActiveKey && !byKey.has(vizActiveKey)) vizActiveKey = null;                // active block gone
-    const liveSrc = new Set([...byKey.keys()].map(vizSrc));
-    [...vizAreaChanged].forEach(s => { if (!liveSrc.has(s)) vizAreaChanged.delete(s); });  // prune stale
+    [...vizAreaChanged].forEach(k => { if (!byKey.has(k)) vizAreaChanged.delete(k); });   // prune stale
+    // every room already placed → nothing left to pull, so the edge-"+" mode can't invent a block
+    const anyUnplaced = data.rows.some(r => !vizPlaced.has(r.key));
+    if (vizPlusKey && (!anyUnplaced || !byKey.has(vizPlusKey))) vizPlusKey = null;
 
     const deptColor = vizDeptColors(data.rows);
     let maxArea = 0;
@@ -3095,9 +3557,20 @@
 
     const h = [];
     h.push('<div class="viz-canvas">');
-    h.push('<div class="viz-head">');
-    h.push('<span class="viz-title">Program Blocks</span>');
-    h.push('<span class="viz-sub">' + vizPlaced.size + ' of ' + data.rows.length + ' placed · drag to arrange</span>');
+    h.push('<div class="pane-head">');
+    h.push('<span class="pane-head-title">Program Blocks</span>');
+    h.push('<span class="pane-head-sub">' + vizPlaced.size + ' of ' + data.rows.length + ' placed · drag to arrange</span>');
+    h.push('<span class="pane-head-tools">');
+    // arrange placed blocks into corridor-separated, department-grouped clusters
+    if (vizPlaced.size) h.push('<button class="pane-btn" data-viz-sort title="Group the placed blocks into a tidy, corridor-separated floor plan (no overlaps)">&#9783; Smart Sort</button>');
+    h.push('<button class="pane-btn-ico" data-viz-undo title="Undo (Ctrl+Z)">&#8630;</button>');
+    h.push('<button class="pane-btn-ico" data-viz-redo title="Redo (Ctrl+Y)">&#8631;</button>');
+    h.push('<span class="viz-zoom">');
+    h.push('<button class="pane-btn-ico" data-viz-zoom="out" title="Zoom out">&#8722;</button>');
+    h.push('<button class="viz-zoom-lbl" data-viz-zoom="reset" title="Reset zoom to 100%">' + Math.round(vizZoom * 100) + '%</button>');
+    h.push('<button class="pane-btn-ico" data-viz-zoom="in" title="Zoom in">&#43;</button>');
+    h.push('</span>');
+    h.push('</span>');
     h.push('</div>');
     // department legend (color key), since the free-form canvas has no inline group labels
     h.push('<div class="viz-legend">');
@@ -3107,7 +3580,8 @@
     });
     h.push('</div>');
 
-    h.push('<div class="viz-stage">');
+    // the wrap is sized to the zoomed extent so the pane scrolls; the stage is scaled inside it
+    h.push('<div class="viz-stage-wrap"><div class="viz-stage">');
     // draw blocks in placement order (Map preserves insertion); each inherits its row's live data
     vizPlaced.forEach((pos, key) => {
       const r = byKey.get(key);
@@ -3119,7 +3593,8 @@
       const hStyle = (pos.h != null) ? ('height:' + Math.round(pos.h) + 'px;') : '';
       const name = consText(r.name.cell) || '(unnamed)';
       const areaTxt = areaNum != null ? fmtNum(areaNum) + ' SF' : '— SF';
-      const extraCls = (vizAreaChanged.has(vizSrc(key)) ? ' viz-changed' : '') + (pos.locked ? ' area-locked' : '');
+      const extraCls = (vizAreaChanged.has(key) ? ' viz-changed' : '') + (pos.locked ? ' area-locked' : '') +
+        (key === vizPlusKey ? ' viz-add' : '') + (r.kpu ? ' viz-kpu' : '');
       h.push('<div class="viz-rect' + extraCls + '" data-key="' + escapeHtml(key) +
         '" style="left:' + Math.round(pos.x) + 'px;top:' + Math.round(pos.y) + 'px;width:' + w + 'px;' + hStyle +
         'background:' + color + '26;border-color:' + color + '" title="' +
@@ -3127,21 +3602,29 @@
         '<button class="viz-del" data-viz-del title="Remove this block (un-greys its row)">&#215;</button>' +
         '<button class="viz-lock" data-viz-lock title="Lock area — reshape while keeping the same footprint">' +
           (pos.locked ? '&#128274;' : '&#128275;') + '</button>' +
-        '<div class="viz-rect-name">' + escapeHtml(name) + '</div>' +
+        (r.kpu ? '<button class="viz-pop" data-viz-pop title="Auto-arrange this department’s rooms around this KPU">&#10687;</button>' : '') +
+        '<div class="viz-rect-name">' + (r.kpu ? '<span class="viz-kpu-star" title="Key Planning Unit">&#9733;</span> ' : '') + escapeHtml(name) + '</div>' +
         '<div class="viz-rect-meta">' + escapeHtml(r.id + ' · ' + areaTxt) + '</div>' +
         '<span class="viz-h" data-viz-handle="n"></span><span class="viz-h" data-viz-handle="s"></span>' +
         '<span class="viz-h" data-viz-handle="e"></span><span class="viz-h" data-viz-handle="w"></span>' +
         '<span class="viz-h" data-viz-handle="ne"></span><span class="viz-h" data-viz-handle="nw"></span>' +
         '<span class="viz-h" data-viz-handle="se"></span><span class="viz-h" data-viz-handle="sw"></span>' +
+        '<button class="viz-plus" data-viz-plus="n" title="Pull a room in above">&#43;</button>' +
+        '<button class="viz-plus" data-viz-plus="s" title="Pull a room in below">&#43;</button>' +
+        '<button class="viz-plus" data-viz-plus="e" title="Pull a room in to the right">&#43;</button>' +
+        '<button class="viz-plus" data-viz-plus="w" title="Pull a room in to the left">&#43;</button>' +
         '</div>');
     });
     h.push('<div class="viz-guide viz-guide-v" hidden></div><div class="viz-guide viz-guide-h" hidden></div>');
-    h.push('</div></div>');
+    h.push('</div></div></div>');     // close .viz-stage, .viz-stage-wrap, .viz-canvas
     rightCEl.innerHTML = h.join('');
     sizeVizStage();
+    updateVizToolButtons();
   }
 
-  // grow the drag surface to comfortably contain the lowest/right-most block
+  // size the drag surface to contain the lowest/right-most block, then apply the zoom transform.
+  // The stage keeps its UNSCALED layout box; the wrap is sized to the zoomed extent so the pane
+  // scrolls correctly when zoomed in. offsetWidth/Height are layout values (unaffected by scale).
   function sizeVizStage() {
     const stage = rightCEl.querySelector('.viz-stage');
     if (!stage) return;
@@ -3150,8 +3633,191 @@
       maxB = Math.max(maxB, (parseFloat(el.style.top) || 0) + el.offsetHeight + 24);
       maxR = Math.max(maxR, (parseFloat(el.style.left) || 0) + el.offsetWidth + 24);
     });
+    stage.style.width = Math.round(maxR) + 'px';
     stage.style.height = Math.round(maxB) + 'px';
-    stage.style.minWidth = Math.round(maxR) + 'px';
+    stage.style.transform = 'scale(' + vizZoom + ')';
+    const wrap = stage.parentElement;   // .viz-stage-wrap
+    if (wrap) { wrap.style.width = Math.round(maxR * vizZoom) + 'px'; wrap.style.height = Math.round(maxB * vizZoom) + 'px'; }
+  }
+
+  // ----- zoom: the blocks panel behaves like a zoomable canvas (buttons + Ctrl/⌘ + wheel) -----
+  const VIZ_ZMIN = 0.4, VIZ_ZMAX = 2.5;
+  function setVizZoom(z) {
+    z = Math.max(VIZ_ZMIN, Math.min(VIZ_ZMAX, z));
+    if (Math.abs(z - vizZoom) < 0.001) return;
+    vizZoom = z;
+    sizeVizStage();                                   // re-apply the transform + scrolling extent
+    const lbl = rightCEl.querySelector('[data-viz-zoom="reset"]');
+    if (lbl) lbl.textContent = Math.round(vizZoom * 100) + '%';
+  }
+  // zoom toward a screen point (px,py) so the canvas point under the cursor stays put
+  function zoomAt(factor, px, py) {
+    const stage = rightCEl.querySelector('.viz-stage');
+    if (!stage) { setVizZoom(vizZoom * factor); return; }
+    const before = stage.getBoundingClientRect();
+    const sx = (px - before.left) / vizZoom, sy = (py - before.top) / vizZoom;   // point in stage coords
+    const z0 = vizZoom;
+    setVizZoom(vizZoom * factor);
+    if (vizZoom === z0) return;
+    // keep that stage point under the cursor by nudging the pane scroll
+    const after = stage.getBoundingClientRect();
+    rightCEl.scrollLeft += (after.left + sx * vizZoom) - px;
+    rightCEl.scrollTop  += (after.top  + sy * vizZoom) - py;
+  }
+  rightCEl.addEventListener('wheel', e => {
+    if (!(e.ctrlKey || e.metaKey) || !visualizeActive) return;   // plain wheel scrolls; Ctrl/⌘ zooms
+    e.preventDefault();
+    zoomAt(e.deltaY < 0 ? 1.12 : 1 / 1.12, e.clientX, e.clientY);
+  }, { passive: false });
+
+  // ----- undo / redo for critical pane-C actions (place, move, resize, remove, smart sort) -----
+  // Snapshot just the program-blocks state (positions/shapes, area overrides + their flags); zoom
+  // is a view setting, not part of the history.
+  function vizSnapshot() {
+    return {
+      placed: [...vizPlaced.entries()].map(([k, v]) => [k, Object.assign({}, v)]),
+      changed: [...vizAreaChanged],
+      override: [...rowAreaOverride.entries()],
+      active: vizActiveKey, on: visualizeActive
+    };
+  }
+  function vizRestore(s) {
+    vizPlaced.clear(); s.placed.forEach(([k, v]) => vizPlaced.set(k, Object.assign({}, v)));
+    vizAreaChanged.clear(); s.changed.forEach(k => vizAreaChanged.add(k));
+    rowAreaOverride.clear(); s.override.forEach(([k, v]) => rowAreaOverride.set(k, v));
+    vizActiveKey = s.active; vizHoverKey = null; visualizeActive = s.on;
+    renderVisualize(); renderConsolidated(); updateVisualizeButton();
+  }
+  // call BEFORE a mutating action to bank the current (pre-action) state
+  function vizPushHistory() {
+    vizUndo.push(vizSnapshot());
+    if (vizUndo.length > 60) vizUndo.shift();
+    vizRedo.length = 0;
+    updateVizToolButtons();
+  }
+  function vizUndoAction() {
+    if (!vizUndo.length) return;
+    vizRedo.push(vizSnapshot());
+    vizRestore(vizUndo.pop());
+    updateVizToolButtons();
+  }
+  function vizRedoAction() {
+    if (!vizRedo.length) return;
+    vizUndo.push(vizSnapshot());
+    vizRestore(vizRedo.pop());
+    updateVizToolButtons();
+  }
+  function updateVizToolButtons() {
+    const u = rightCEl.querySelector('[data-viz-undo]'), r = rightCEl.querySelector('[data-viz-redo]');
+    if (u) u.disabled = !vizUndo.length;
+    if (r) r.disabled = !vizRedo.length;
+  }
+  // toolbar clicks (zoom + undo/redo) — delegated so they survive re-renders
+  rightCEl.addEventListener('click', e => {
+    const z = e.target.closest('[data-viz-zoom]');
+    if (z) {
+      if (z.dataset.vizZoom === 'in') setVizZoom(vizZoom * 1.15);
+      else if (z.dataset.vizZoom === 'out') setVizZoom(vizZoom / 1.15);
+      else setVizZoom(1);
+      return;
+    }
+    if (e.target.closest('[data-viz-undo]')) { vizUndoAction(); return; }
+    if (e.target.closest('[data-viz-redo]')) { vizRedoAction(); return; }
+  });
+  // keyboard undo/redo (only when not editing a cell and the blocks exist)
+  document.addEventListener('keydown', e => {
+    if (editing || !visualizeActive) return;
+    if (!(e.ctrlKey || e.metaKey)) return;
+    const k = e.key.toLowerCase();
+    if (k === 'z' && !e.shiftKey) { e.preventDefault(); vizUndoAction(); }
+    else if ((k === 'z' && e.shiftKey) || k === 'y') { e.preventDefault(); vizRedoAction(); }
+  });
+
+  // spacebar on a SELECTED block toggles its edge "+" buttons (to pull in the next un-placed room).
+  // Does nothing if nothing's selected, a cell is being edited, or every room is already placed.
+  document.addEventListener('keydown', e => {
+    if (e.key !== ' ' && e.code !== 'Space') return;
+    if (editing || !visualizeActive || !vizActiveKey) return;
+    if (e.target.closest && e.target.closest('input, textarea, [contenteditable="true"], button')) return;
+    e.preventDefault();
+    if (vizPlusKey === vizActiveKey) setVizPlusMode(null);          // toggle off
+    else if (vizHasUnplaced()) setVizPlusMode(vizActiveKey);        // ...but only if there's a room to pull
+  });
+
+  // the "room family" of a name, for sensible adjacency: lowercase, drop trailing/standalone
+  // numbers + punctuation, so "Exam Room 2" / "Exam-Room" → "exam room" cluster together
+  function roomTypeKey(name) {
+    return String(name == null ? '' : name).toLowerCase()
+      .replace(/[^a-z0-9 ]+/g, ' ').replace(/\b\d+\b/g, ' ').replace(/\s+/g, ' ').trim();
+  }
+
+  // ✦ Smart Sort — re-pack the PLACED blocks into a tight, floor-plan-like plan. Two ideas:
+  //   (1) ORDERING via a chain of logic so neighbours make sense — group by department, then keep
+  //       same zone together, then same room-family (e.g. all Exam Rooms), then larger rooms first,
+  //       then name. This is what makes the clusters read as a sensible "tree" of like-with-like.
+  //   (2) PACKING into double-loaded bands: blocks sit edge-to-edge (shared walls, no white gaps)
+  //       within a row, two rows stack flush into a band, and a CORRIDOR separates bands (and a
+  //       wider gap separates departments). So a block shares walls with its neighbours yet ALWAYS
+  //       keeps **one** edge on open canvas — the band's outer (top or bottom) edge is its corridor.
+  //       Nothing overlaps and nothing is ever fully encircled.
+  function smartSort() {
+    if (!visualizeActive || !vizPlaced.size) return;
+    const data = buildConsolidated();
+    const placed = data.rows.filter(r => vizPlaced.has(r.key));   // doc order, placed only
+    if (!placed.length) return;
+    vizPushHistory();   // banking the pre-sort arrangement so Smart Sort is undoable
+
+    // group placed rows by department, preserving first-seen (doc) order
+    const order = [], groups = {};
+    placed.forEach(r => { const d = r.department || ''; if (!(d in groups)) { groups[d] = []; order.push(d); } groups[d].push(r); });
+
+    const txt = f => (f && f.cell ? (consText(f.cell) || '') : '');
+    const areaOf = r => (r.area && r.area.num != null) ? r.area.num : -1;
+    // the logic chain: zone → room-family → area (large first) → name
+    const chain = (a, b) => {
+      const za = txt(a.zone), zb = txt(b.zone);                 if (za !== zb) return za < zb ? -1 : 1;
+      const ta = roomTypeKey(txt(a.name)), tb = roomTypeKey(txt(b.name)); if (ta !== tb) return ta < tb ? -1 : 1;
+      if (areaOf(a) !== areaOf(b)) return areaOf(b) - areaOf(a);
+      const na = txt(a.name), nb = txt(b.name);                 return na < nb ? -1 : (na > nb ? 1 : 0);
+    };
+
+    const PAD_X = 16, PAD_TOP = 14, CORRIDOR = 16, DEPT_GAP = 30;
+    const avail = (rightCEl.clientWidth || 320) - PAD_X * 2 - 8;   // wrap near the visible width
+    const rowMaxW = Math.max(220, avail);
+    const wOf = r => (vizPlaced.get(r.key).w) || 90;
+    const hOf = r => (vizPlaced.get(r.key).h) || VIZ_H;
+
+    let y = PAD_TOP;
+    order.forEach(dept => {
+      const blocks = groups[dept].slice().sort(chain);
+      // pack flush into rows (shared vertical walls), wrapping near the canvas width
+      const rows = [];
+      let cur = [], curW = 0;
+      blocks.forEach(r => {
+        const w = wOf(r);
+        if (cur.length && curW + w > rowMaxW) { rows.push(cur); cur = []; curW = 0; }
+        cur.push(r); curW += w;
+      });
+      if (cur.length) rows.push(cur);
+
+      // stack rows into double-loaded bands: two rows share a horizontal wall, a corridor follows
+      for (let i = 0; i < rows.length; i += 2) {
+        const top = rows[i], bot = rows[i + 1];
+        const topH = Math.max.apply(null, top.map(hOf));
+        let x = PAD_X;
+        top.forEach(r => { const e = vizPlaced.get(r.key); vizPlaced.set(r.key, Object.assign({}, e, { x: x, y: y })); x += wOf(r); });
+        let bandH = topH;
+        if (bot) {
+          const by = y + topH; let bx = PAD_X;
+          bot.forEach(r => { const e = vizPlaced.get(r.key); vizPlaced.set(r.key, Object.assign({}, e, { x: bx, y: by })); bx += wOf(r); });
+          bandH = topH + Math.max.apply(null, bot.map(hOf));
+        }
+        y += bandH + CORRIDOR;     // corridor (open canvas) below every band
+      }
+      y += DEPT_GAP;               // wider gap before the next department
+    });
+
+    renderVisualize();   // redraw at the new positions (keeps sizes, greying, flags)
   }
 
   // compute the ordered, grouped, left-aligned stack positions for every current row (the layout
@@ -3218,6 +3884,7 @@
   // width whichever subset it's generated in; sizes are frozen at spawn so a later resize stays
   // local. Pass rows=[] for an empty canvas the user can drag rooms into.
   function vizPlaceRows(rows, allRows) {
+    vizPushHistory();   // generating (All / Per-Dept / Drag) is undoable
     let maxArea = 0;
     allRows.forEach(r => { const a = r.area && r.area.num; if (a != null && a > maxArea) maxArea = a; });
     vizPlaced.clear(); vizAreaChanged.clear(); vizActiveKey = null;
@@ -3249,6 +3916,146 @@
     if (!consolidatedActive) return;
     const data = buildConsolidated();
     vizPlaceRows([], data.rows);
+  }
+
+  // ----- KPU-centric layout: anchor each department's KPU(s), arrange its real rooms around them -----
+  // do two rects overlap (with a `gap` of clear space required between them)?
+  function vizRectsOverlap(a, b, gap) {
+    return !(a.x + a.w + gap <= b.x || b.x + b.w + gap <= a.x ||
+             a.y + a.h + gap <= b.y || b.y + b.h + gap <= a.y);
+  }
+  // find the first free slot for a w×h block on rings expanding outward from a center (cx,cy),
+  // skipping anything in `occupied`. This is what makes satellite rooms ring the KPU core.
+  function vizSpiralSlot(cx, cy, w, h, occupied, gap, padX, startR) {
+    const STEP = 12;
+    for (let rad = Math.max(0, startR); rad < 8000; rad += STEP) {
+      const circ = 2 * Math.PI * Math.max(rad, 1);
+      const n = Math.max(8, Math.round(circ / (Math.max(w, h) + gap)));
+      for (let i = 0; i < n; i++) {
+        const ang = (i / n) * 2 * Math.PI - Math.PI / 2;        // start at the top, go clockwise
+        const x = Math.round(cx + rad * Math.cos(ang) - w / 2);
+        const y = Math.round(cy + rad * Math.sin(ang) - h / 2);
+        if (x < padX || y < 8) continue;
+        const rect = { x, y, w, h };
+        if (!occupied.some(o => vizRectsOverlap(rect, o, gap))) return { x, y };
+      }
+    }
+    return { x: Math.max(padX, Math.round(cx - w / 2)), y: Math.max(8, Math.round(cy - h / 2)) };
+  }
+
+  // ★ KPUs First — one cluster per department (doc order): its KPU rooms pack into a central core,
+  // and the department's remaining REAL rooms spiral around that core. No rooms are invented.
+  function visualizeKpusFirst() {
+    if (!consolidatedActive) return;
+    const data = buildConsolidated();
+    const rows = data.rows;
+    if (!rows.length) return;
+    if (!rows.some(r => r.kpu)) { toast('No KPUs detected — placing all rooms instead.', true); vizPlaceRows(rows, rows); return; }
+
+    vizPushHistory();
+    let maxArea = 0;
+    rows.forEach(r => { const a = r.area && r.area.num; if (a != null && a > maxArea) maxArea = a; });
+    vizPlaced.clear(); vizAreaChanged.clear(); vizActiveKey = null; vizPlusKey = null;
+
+    const sizeOf = r => ({ w: vizWidthFor(r.area && r.area.num, maxArea), h: VIZ_H });
+    const GAP = 8, CORRIDOR = 36, PADX = 16;
+    const canvasW = Math.max(360, rightCEl.clientWidth || 360);
+    const cx = Math.round(canvasW / 2);
+    const occupied = [];
+    let y = 16;
+
+    // group rows by department, first-seen (doc) order
+    const order = [], byDept = {};
+    rows.forEach(r => { const d = r.department || ''; if (!(d in byDept)) { byDept[d] = []; order.push(d); } byDept[d].push(r); });
+
+    order.forEach(dept => {
+      const group = byDept[dept];
+      const cores = group.filter(r => r.kpu);
+      const sats  = group.filter(r => !r.kpu);
+
+      // --- pack the KPU core: flush rows, centered on cx, wrapping near half the canvas ---
+      const coreMaxW = Math.max(180, canvasW * 0.5);
+      const coreRows = [];
+      let cur = [], curW = 0;
+      cores.forEach(r => {
+        const s = sizeOf(r);
+        if (cur.length && curW + s.w + GAP > coreMaxW) { coreRows.push(cur); cur = []; curW = 0; }
+        cur.push({ r, w: s.w, h: s.h }); curW += s.w + GAP;
+      });
+      if (cur.length) coreRows.push(cur);
+
+      let coreW = 0, coreH = 0;
+      coreRows.forEach(rr => {
+        const rowW = rr.reduce((acc, b) => acc + b.w + GAP, -GAP);
+        coreW = Math.max(coreW, rowW);
+        coreH += Math.max.apply(null, rr.map(b => b.h)) + GAP;
+      });
+      if (coreH > 0) coreH -= GAP;
+
+      const coreY = y;
+      let ry = coreY;
+      coreRows.forEach(rr => {
+        const rowW = rr.reduce((acc, b) => acc + b.w + GAP, -GAP);
+        let rx = Math.max(PADX, Math.round(cx - rowW / 2));
+        const rh = Math.max.apply(null, rr.map(b => b.h));
+        rr.forEach(b => {
+          vizPlaced.set(b.r.key, { x: rx, y: ry, w: b.w, h: b.h });
+          occupied.push({ x: rx, y: ry, w: b.w, h: b.h });
+          rx += b.w + GAP;
+        });
+        ry += rh + GAP;
+      });
+
+      // --- spiral the department's other real rooms AROUND the core (largest first) ---
+      const coreCy = coreY + (coreH > 0 ? coreH / 2 : 0);
+      const startR = Math.max(coreW, coreH) / 2 + GAP;
+      sats.slice().sort((a, b) => ((b.area && b.area.num) || 0) - ((a.area && a.area.num) || 0)).forEach(r => {
+        const s = sizeOf(r);
+        const pos = vizSpiralSlot(cx, coreCy, s.w, s.h, occupied, GAP, PADX, startR);
+        vizPlaced.set(r.key, { x: pos.x, y: pos.y, w: s.w, h: s.h });
+        occupied.push({ x: pos.x, y: pos.y, w: s.w, h: s.h });
+      });
+
+      // advance below the whole cluster (core + spiraled satellites)
+      let bottom = coreY + Math.max(coreH, VIZ_H);
+      group.forEach(r => { const p = vizPlaced.get(r.key); if (p) bottom = Math.max(bottom, p.y + p.h); });
+      y = bottom + CORRIDOR;
+    });
+
+    visualizeActive = true;
+    renderVisualize();
+    renderConsolidated();
+    openPaneC();
+    updateVisualizeButton();
+  }
+
+  // Interactive "populate around this KPU": ring this department's still-unplaced REAL rooms
+  // around an already-placed KPU block. Lets the user drop one KPU then fill its program in.
+  function populateAroundKpu(key) {
+    const data = buildConsolidated();
+    const anchor = data.rows.find(r => r.key === key);
+    const pos = vizPlaced.get(key);
+    if (!anchor || !anchor.kpu || !pos) return;
+    const sats = data.rows.filter(r => r.department === anchor.department && !r.kpu && !vizPlaced.has(r.key));
+    if (!sats.length) { toast('No more unplaced rooms in this department.'); return; }
+
+    vizPushHistory();
+    let maxArea = 0;
+    data.rows.forEach(r => { const a = r.area && r.area.num; if (a != null && a > maxArea) maxArea = a; });
+    const GAP = 8, PADX = 8;
+    const occupied = [];
+    vizPlaced.forEach(p => occupied.push({ x: p.x, y: p.y, w: p.w || 90, h: p.h || VIZ_H }));
+    const aw = pos.w || 90, ah = pos.h || VIZ_H;
+    const cx = pos.x + aw / 2, cy = pos.y + ah / 2;
+    const startR = Math.max(aw, ah) / 2 + GAP;
+    sats.sort((a, b) => ((b.area && b.area.num) || 0) - ((a.area && a.area.num) || 0)).forEach(r => {
+      const w = vizWidthFor(r.area && r.area.num, maxArea), h = VIZ_H;
+      const slot = vizSpiralSlot(cx, cy, w, h, occupied, GAP, PADX, startR);
+      vizPlaced.set(r.key, { x: slot.x, y: slot.y, w, h });
+      occupied.push({ x: slot.x, y: slot.y, w, h });
+    });
+    renderVisualize();
+    renderConsolidated();
   }
 
   // ----- the green ✦ "Generate" button opens a small menu (All / Per Department / Drag) -----
@@ -3284,6 +4091,8 @@
   function renderVizMenuRoot() {
     vizMenuEl.innerHTML =
       '<div class="viz-menu-title">Generate program blocks</div>' +
+      '<button class="viz-menu-item viz-menu-kpu" data-vm="kpu"><span class="viz-menu-ico">&#9733;</span>' +
+        '<span><b>KPUs First</b><small>Anchor each Key Planning Unit, auto-arrange rooms around it</small></span></button>' +
       '<button class="viz-menu-item" data-vm="all"><span class="viz-menu-ico">&#10022;</span>' +
         '<span><b>Generate All</b><small>Place every room at once</small></span></button>' +
       '<button class="viz-menu-item" data-vm="per-dept"><span class="viz-menu-ico">&#9776;</span>' +
@@ -3316,7 +4125,8 @@
     const btn = e.target.closest('[data-vm]');
     if (!btn) return;
     const act = btn.dataset.vm;
-    if (act === 'all') { closeVizMenu(); visualizeAll(); }
+    if (act === 'kpu') { closeVizMenu(); visualizeKpusFirst(); }
+    else if (act === 'all') { closeVizMenu(); visualizeAll(); }
     else if (act === 'drag') { closeVizMenu(); visualizeDragMode(); }
     else if (act === 'per-dept') { renderVizMenuDepts(); }
     else if (act === 'back') { renderVizMenuRoot(); }
@@ -3333,12 +4143,18 @@
 
   // ----- remove a block: un-greys its row so it can be dragged back in -----
   function removeBlock(key) {
+    vizPushHistory();   // removing a block is undoable
     vizPlaced.delete(key);
     if (vizActiveKey === key) vizActiveKey = null;   // the removed block is no longer the active one
     renderVisualize();
     renderConsolidated();   // the freed row un-greys (becomes draggable again)
   }
   rightCEl.addEventListener('click', e => {
+    if (e.target.closest('[data-viz-sort]')) { smartSort(); return; }
+    const pop = e.target.closest('[data-viz-pop]');
+    if (pop) { e.stopPropagation(); const rect = pop.closest('.viz-rect'); if (rect) populateAroundKpu(rect.dataset.key); return; }
+    const plus = e.target.closest('[data-viz-plus]');
+    if (plus) { e.stopPropagation(); const rect = plus.closest('.viz-rect'); if (rect) vizAddAdjacent(rect.dataset.key, plus.dataset.vizPlus); return; }
     const del = e.target.closest('[data-viz-del]');
     if (!del) return;
     const rect = del.closest('.viz-rect');
@@ -3371,7 +4187,9 @@
     if (e.button !== 0) return;
     if (e.target.closest('[data-viz-del]')) return;      // the × handles its own click
     if (e.target.closest('[data-viz-lock]')) return;     // the lock toggle handles its own click
+    if (e.target.closest('[data-viz-pop]')) return;      // the KPU "populate around" handle
     if (e.target.closest('[data-viz-handle]')) return;   // resize handles are wired separately
+    if (e.target.closest('[data-viz-plus]')) return;     // edge "+" buttons handle their own click
     const rect = e.target.closest('.viz-rect');
     if (!rect) return;
     if (rect.classList.contains('viz-resizing')) return; // in reshape mode the body doesn't move it
@@ -3389,8 +4207,9 @@
   });
   window.addEventListener('mousemove', e => {
     if (!vizDrag) return;
-    let nx = Math.max(0, vizDrag.baseLeft + (e.clientX - vizDrag.startX));
-    let ny = Math.max(0, vizDrag.baseTop  + (e.clientY - vizDrag.startY));
+    // mouse deltas are in SCREEN px; divide by zoom to move in stage (canvas) coordinates
+    let nx = Math.max(0, vizDrag.baseLeft + (e.clientX - vizDrag.startX) / vizZoom);
+    let ny = Math.max(0, vizDrag.baseTop  + (e.clientY - vizDrag.startY) / vizZoom);
     const w = vizDrag.el.offsetWidth, h = vizDrag.el.offsetHeight;
     const gv = vizDrag.stage.querySelector('.viz-guide-v');
     const gh = vizDrag.stage.querySelector('.viz-guide-h');
@@ -3417,10 +4236,9 @@
     if (gv) gv.hidden = true; if (gh) gh.hidden = true;
     // persist the final position so re-renders (data edits) preserve the arrangement (keep any shape)
     const key = vizDrag.el.dataset.key, prev = vizPlaced.get(key) || {};
-    vizPlaced.set(key, Object.assign({}, prev, {
-      x: parseFloat(vizDrag.el.style.left) || 0,
-      y: parseFloat(vizDrag.el.style.top)  || 0
-    }));
+    const nx = parseFloat(vizDrag.el.style.left) || 0, ny = parseFloat(vizDrag.el.style.top) || 0;
+    if (nx !== vizDrag.baseLeft || ny !== vizDrag.baseTop) vizPushHistory();   // a real move is undoable
+    vizPlaced.set(key, Object.assign({}, prev, { x: nx, y: ny }));
     sizeVizStage();
     vizDrag = null;
   });
@@ -3438,8 +4256,72 @@
   function setActiveBlock(key) {
     if (vizActiveKey === key) return;
     vizActiveKey = key || null;
+    if (vizPlusKey && vizPlusKey !== vizActiveKey) setVizPlusMode(null);   // selecting elsewhere ends edge-add
     applyVizHighlights();
   }
+
+  // ----- spacebar edge "+" : pull the next un-placed room in off a chosen edge of the selected block -----
+  const vizHasUnplaced = () => buildConsolidated().rows.some(r => !vizPlaced.has(r.key));
+  // toggle the four edge "+" buttons on one block (direct class flip, no full re-render)
+  function setVizPlusMode(key) {
+    vizPlusKey = key || null;
+    rightCEl.querySelectorAll('.viz-rect.viz-add').forEach(el => el.classList.remove('viz-add'));
+    if (vizPlusKey) {
+      const el = [...rightCEl.querySelectorAll('.viz-rect')].find(b => b.dataset.key === vizPlusKey);
+      if (el) el.classList.add('viz-add');
+    }
+  }
+  function vizOverlapsAny(x, y, w, h, exceptKey) {
+    for (const [k, p] of vizPlaced) {
+      if (k === exceptKey) continue;
+      const pw = p.w || 90, ph = p.h || VIZ_H;
+      if (x < p.x + pw && x + w > p.x && y < p.y + ph && y + h > p.y) return true;
+    }
+    return false;
+  }
+  // place the next un-placed room flush to one edge of the selected block (prefer same department).
+  // If every room is already placed, do NOTHING — never invent a block.
+  function vizAddAdjacent(selKey, edge) {
+    const sel = vizPlaced.get(selKey);
+    if (!sel) return;
+    const data = buildConsolidated();
+    const remaining = data.rows.filter(r => !vizPlaced.has(r.key));
+    if (!remaining.length) { setVizPlusMode(null); return; }   // all populated → no new block
+    const selRow = data.rows.find(r => r.key === selKey);
+    const dept = selRow ? selRow.department : null;
+    const next = (dept != null && remaining.find(r => r.department === dept)) || remaining[0];
+
+    let maxArea = 0;
+    data.rows.forEach(r => { const a = r.area && r.area.num; if (a != null && a > maxArea) maxArea = a; });
+    const w = vizWidthFor(next.area ? next.area.num : null, maxArea), h = VIZ_H;
+    const sw = sel.w || 90, sh = sel.h || VIZ_H;
+    let x, y;
+    if (edge === 'e') { x = sel.x + sw; y = sel.y; }
+    else if (edge === 'w') { x = sel.x - w; y = sel.y; }
+    else if (edge === 's') { x = sel.x; y = sel.y + sh; }
+    else { x = sel.x; y = sel.y - h; }                  // 'n'
+    // slide along the edge until it doesn't overlap an existing block
+    const horizEdge = (edge === 'e' || edge === 'w');
+    let guard = 0;
+    while (vizOverlapsAny(x, y, w, h, next.key) && guard++ < 300) { if (horizEdge) y += 8; else x += 8; }
+    x = Math.max(0, x); y = Math.max(0, y);
+
+    vizPushHistory();                       // pulling a room in is undoable
+    vizPlaced.set(next.key, { x: x, y: y, w: w, h: h });
+    visualizeActive = true;
+    renderVisualize();                      // re-applies viz-add to vizPlusKey so edge-add stays on
+    renderConsolidated();                   // the pulled-in row hatches (placed) in the standardized doc
+  }
+  // mousing over a block lights its standardized row blue (same as moving/clicking it); the link
+  // tracks the pointer and clears when the pointer leaves the blocks canvas
+  rightCEl.addEventListener('mouseover', e => {
+    const rect = e.target.closest('.viz-rect');
+    const key = rect ? rect.dataset.key : null;
+    if (key !== vizHoverKey) { vizHoverKey = key; applyVizHighlights(); }
+  });
+  rightCEl.addEventListener('mouseleave', () => {
+    if (vizHoverKey !== null) { vizHoverKey = null; applyVizHighlights(); }
+  });
   function exitReshapeMode() {
     rightCEl.querySelectorAll('.viz-rect.viz-resizing').forEach(el => el.classList.remove('viz-resizing'));
   }
@@ -3476,7 +4358,7 @@
     e.preventDefault(); e.stopPropagation();
     const w0 = rect.offsetWidth, h0 = rect.offsetHeight;
     const key = rect.dataset.key;
-    // the room's current area + its model column letter, so a free stretch can scale + write it back
+    // this row's current (per-instance) area, so a free stretch can scale it proportionally
     const row = buildConsolidated().rows.find(r => r.key === key);
     vizResize = {
       el: rect, key: key, dir: handle.dataset.vizHandle,
@@ -3484,8 +4366,7 @@
       x0: parseFloat(rect.style.left) || 0, y0: parseFloat(rect.style.top) || 0,
       w0: w0, h0: h0,
       locked: rect.classList.contains('area-locked'), lockArea: w0 * h0,
-      sf0: row && row.area ? row.area.num : null,
-      areaLetter: row && row.area ? row.area.letter : null
+      sf0: row && row.area ? row.area.num : null
     };
     rect.classList.add('reshaping');
     setActiveBlock(key);   // resizing/editing selects the block (blue)
@@ -3493,7 +4374,7 @@
   window.addEventListener('mousemove', e => {
     if (!vizResize) return;
     const r = vizResize, dir = r.dir;
-    const dx = e.clientX - r.startX, dy = e.clientY - r.startY;
+    const dx = (e.clientX - r.startX) / vizZoom, dy = (e.clientY - r.startY) / vizZoom;   // screen→stage px
     const horiz = dir.indexOf('e') >= 0 || dir.indexOf('w') >= 0;
     let w = r.w0, h = r.h0;
     if (dir.indexOf('e') >= 0) w = r.w0 + dx;
@@ -3521,30 +4402,29 @@
     const r = vizResize; r.el.classList.remove('reshaping');
     const cur = r.cur || { x: r.x0, y: r.y0, w: r.w0, h: r.h0 };
     const prev = vizPlaced.get(r.key) || {};
+    // bank the pre-resize state (size + any area override) before mutating, so the reshape is undoable
+    if (cur.w !== r.w0 || cur.h !== r.h0) vizPushHistory();
     vizPlaced.set(r.key, Object.assign({}, prev, cur));   // persist the new shape (+ keep locked flag)
     vizResize = null;
     sizeVizStage();
 
-    // FREE STRETCH that changed the footprint → scale the area proportionally and write it upstream
+    // FREE STRETCH that changed the footprint → scale THIS row's area proportionally and write it
+    // as a per-instance override, so only this standardized row (and its Total) changes.
     let dataChanged = false;
     const basePx = r.w0 * r.h0;
-    if (!r.locked && r.areaLetter && r.sf0 != null && r.sf0 > 0 && basePx !== 0) {
+    if (!r.locked && r.sf0 != null && r.sf0 > 0 && basePx !== 0) {
       const newPx = cur.w * cur.h;
       const newSF = Math.max(1, Math.round(r.sf0 * newPx / basePx));
       if (newSF !== Math.round(r.sf0)) {
-        const p = r.key.split('|'), res = findRes(p[0]);
-        const g = res && res.model.groups[+p[1]];
-        const room = g && g.rooms.find(rm => String(rm.rid) === String(p[2]));
-        if (room) {
-          setCellValue(room, r.areaLetter, String(newSF));   // same write path as editing the Area cell
-          vizAreaChanged.add(vizSrc(r.key));                 // its rows flag green
-          dataChanged = true;
-        }
+        rowAreaOverride.set(r.key, newSF);     // per-instance: siblings untouched
+        vizAreaChanged.add(r.key);             // this exact row flags green
+        dataChanged = true;
       }
     }
 
     if (dataChanged) {
-      rerenderBlock(r.key.split('|')[0]);                    // Area/Total recompute through panes A→B→C
+      if (consolidatedActive) renderConsolidated();   // Area/Total + grand total recompute; repaint green (A & B)
+      renderVisualize();                              // block keeps its dragged shape (stored w/h)
       // keep the user in reshape mode on the freshly-rebuilt block so they can keep adjusting
       const nb = [...rightCEl.querySelectorAll('.viz-rect')].find(b => b.dataset.key === r.key);
       if (nb) { nb.classList.add('viz-resizing'); nb.style.zIndex = String(++vizZ); }
@@ -3567,13 +4447,18 @@
       .forEach(t => t.classList.remove('cons-row-active', 'cons-row-changed'));
     rightEl.querySelectorAll('tr.rp-row-active, tr.rp-row-changed')
       .forEach(t => t.classList.remove('rp-row-active', 'rp-row-changed'));
-    const activeSrc = vizActiveKey ? vizSrc(vizActiveKey) : null;
+    // the BLUE row follows the current interaction: whatever block is moused-over, else the
+    // last block clicked/dragged/edited (hover wins so the link tracks the pointer)
+    const blueKey = vizHoverKey || vizActiveKey;
+    const blueSrc = blueKey ? vizSrc(blueKey) : null;
+    // pane A green keys by source room — any changed instance flags its origin row once
+    const changedSrc = new Set([...vizAreaChanged].map(vizSrc));
 
     // pane B (standardized) — match the exact exploded instance row by its full key
     rightBEl.querySelectorAll('tbody tr[data-key]').forEach(tr => {
       const k = tr.dataset.key;
-      if (vizAreaChanged.has(vizSrc(k))) tr.classList.add('cons-row-changed');
-      if (vizActiveKey && k === vizActiveKey) tr.classList.add('cons-row-active');
+      if (vizAreaChanged.has(k)) tr.classList.add('cons-row-changed');
+      if (blueKey && k === blueKey) tr.classList.add('cons-row-active');
     });
     // pane A (interpreter) — match the source room (uid|grp|rid)
     rightEl.querySelectorAll('.rp-block[data-block-id]').forEach(block => {
@@ -3582,8 +4467,8 @@
         const grp = grpEl.dataset.grp;
         grpEl.querySelectorAll('tbody tr[data-rid]').forEach(tr => {
           const src = uid + '|' + grp + '|' + tr.dataset.rid;
-          if (vizAreaChanged.has(src)) tr.classList.add('rp-row-changed');
-          if (activeSrc && src === activeSrc) tr.classList.add('rp-row-active');
+          if (changedSrc.has(src)) tr.classList.add('rp-row-changed');
+          if (blueSrc && src === blueSrc) tr.classList.add('rp-row-active');
         });
       });
     });
@@ -3608,10 +4493,11 @@
     rightCEl.classList.remove('viz-drop');
     if (!key) return;
     e.preventDefault();
-    // drop position relative to the stage (fall back to the canvas top-left before first render)
+    vizPushHistory();   // dragging a row in from the sheet is undoable
+    // drop position relative to the stage (screen→stage coords via zoom; fall back to top-left)
     const stage = rightCEl.querySelector('.viz-stage');
     let x = 14, y = 12;
-    if (stage) { const s = stage.getBoundingClientRect(); x = Math.max(0, e.clientX - s.left - 40); y = Math.max(0, e.clientY - s.top - 18); }
+    if (stage) { const s = stage.getBoundingClientRect(); x = Math.max(0, (e.clientX - s.left) / vizZoom - 40); y = Math.max(0, (e.clientY - s.top) / vizZoom - 18); }
     const first = !visualizeActive;
     // size the dropped block by its area (like a spawned one), then place + select it
     const data = buildConsolidated();
@@ -3660,6 +4546,10 @@
       else if (uid && a === 'del-row') {
         const grp = act.closest('.grp'), tr = act.closest('tr');
         if (grp && tr) deleteRow(uid, +grp.dataset.grp, tr.dataset.rid);
+      }
+      else if (uid && a === 'kpu-toggle') {
+        const grp = act.closest('.grp'), tr = act.closest('tr');
+        if (grp && tr) toggleKpu(uid, +grp.dataset.grp, tr.dataset.rid);
       }
       e.stopPropagation();
       return;
@@ -3837,10 +4727,15 @@
   }
   // raw score (0–1, 2dp) parked on data-conf so devs can inspect what the UI hides
   function confAttr(n) { return n == null ? '' : String(Math.round(n * 100) / 100); }
-  function rightMessage(msg) { rightEl.innerHTML = '<div class="rp-empty">' + escapeHtml(msg) + '</div>'; }
+  function rightMessage(msg) { rightEl.innerHTML = paneHeadAHtml('') + '<div class="rp-empty">' + escapeHtml(msg) + '</div>'; }
   function rightStatus(msg, isError) {
-    rightEl.innerHTML = '<div class="rp-status' + (isError ? ' error' : '') + '">' + escapeHtml(msg) + '</div>';
+    rightEl.innerHTML = paneHeadAHtml('') + '<div class="rp-status' + (isError ? ' error' : '') + '">' + escapeHtml(msg) + '</div>';
   }
+
+  // initial empty state — every pane wears its header/title from the first paint
+  rightMessage('Load a file to begin.\n\nDrag-select a block and press Enter, or use “Interpret sheet” in the Original header to interpret the whole sheet at once.');
+  rightBMessage('The standardized program will appear here.\n\nInterpret your sheet, review it in the middle panel, then click the → arrow on the divider to its left.');
+  rightCMessage('Room blocks will appear here.\n\nBuild the standardized program first, then click the ✦ star on the divider to its left to visualize it.');
 })();
 </script>
 </body>
