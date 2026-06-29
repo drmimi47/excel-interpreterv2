@@ -1,0 +1,10 @@
+services:
+  excel-interpreter:
+    build: .
+    restart: unless-stopped
+    # ANTHROPIC_API_KEY (server-side proxy key, never shipped to the browser) + ALLOWED_HOSTS,
+    # created by the deploy workflow.
+    env_file: .env
+    # Bound to localhost only — the VM's existing nginx proxies to this port.
+    ports:
+      - "127.0.0.1:5182:5182"

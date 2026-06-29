@@ -432,5 +432,14 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
   return {
     plugins: [interpretPlugin(env)],
+    // Served behind the VM's nginx (TLS). `ALLOWED_HOSTS` is a comma-separated list of
+    // public hostnames; if unset, allow any host (the container only binds to localhost).
+    server: {
+      host: true,
+      allowedHosts: process.env.ALLOWED_HOSTS
+        ? process.env.ALLOWED_HOSTS.split(',').map((h) => h.trim()).filter(Boolean)
+        : true,
+      hmr: { protocol: 'wss', clientPort: 443 },
+    },
   };
 });

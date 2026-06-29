@@ -1,0 +1,8 @@
+.git
+node_modules
+.env
+.env.*
+*.log
+*.png
+.DS_Store
+.playwright-mcp
