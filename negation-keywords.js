@@ -1,6 +1,6 @@
 // ===========================================================================
 // negation-keywords.js  —  the single, human-editable list of "not a table"
-// labels for excel-interpreterv2.
+// labels for e-interpreter-a-program-app.
 //
 // WHAT THIS IS
 //   A planning / architecture sheet is full of summary lines that look like a

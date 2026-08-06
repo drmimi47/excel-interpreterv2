@@ -1,6 +1,6 @@
 // ===========================================================================
 // kpu-rules.js  —  the single, human-editable library of KPU (Key Planning Unit)
-// modules for excel-interpreterv2.
+// modules for e-interpreter-a-program-app.
 //
 // WHAT THIS IS
 //   Healthcare departments are not programmed room-by-room; they are DRIVEN by a

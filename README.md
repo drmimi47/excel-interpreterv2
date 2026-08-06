@@ -1,4 +1,4 @@
-# excel-interpreterv2
+# e-interpreter-a-program-app
 
 An experimental healthcare-planning tool. Upload a messy Excel program (room schedules,
 area tabulations), interpret/clean it with an LLM, consolidate it into one standardized

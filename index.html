@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Excel Viewer</title>
+<title>e-interpreter-a-program-app</title>
 <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
 <!-- Editable list of subtotal/grossing labels that must NOT become standalone tables.
      Loaded as a module; it self-registers window.NEGATION_KEYWORDS / window.isNegatedLabel. -->
@@ -1580,7 +1580,10 @@
   // standardized + blocks state) round-trips through one JSON file, so reopening it
   // restores everything WITHOUT another LLM call (no API credits spent on a reload).
   // ===================================================================
-  const PROJ_FORMAT = 'excel-interpreterv2-project';
+  const PROJ_FORMAT = 'e-interpreter-a-program-app-project';
+  // Projects saved before the rename carry the old id — still open them.
+  const PROJ_FORMAT_LEGACY = 'excel-interpreterv2-project';
+  const isProjFormat = (f) => f === PROJ_FORMAT || f === PROJ_FORMAT_LEGACY;
 
   // ArrayBuffer <-> base64 (chunked so a big workbook doesn't blow the call stack)
   function abToB64(buf) {
@@ -1645,7 +1648,7 @@
       try {
         proj = JSON.parse(ev.target.result, (k, v) => (v && v.__set ? new Set(v.__set) : v));
       } catch (err) { toast('Could not read project file — not valid JSON.', true); return; }
-      if (!proj || proj.format !== PROJ_FORMAT || !proj.fileB64) {
+      if (!proj || !isProjFormat(proj.format) || !proj.fileB64) {
         toast('That doesn’t look like a saved project.', true); return;
       }
       try { restoreProject(proj); toast('Opened “' + (proj.fileName || 'project') + '” — no API credits used.'); }
