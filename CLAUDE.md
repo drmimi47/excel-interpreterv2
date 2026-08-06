@@ -262,6 +262,37 @@ state) — **reopening costs no API credits** because the LLM output is reloaded
 `applyWorkbook` is the shared "read bytes + reset to clean load" path used by both file-drop and
 project restore.
 
+**Demo mode (`demo-interpretation.js` + `tools/build-demo-cache.mjs`):** this ships as a
+demonstration build that runs with **no `ANTHROPIC_API_KEY`**. The switch is simply whether
+`demo-interpretation.js` loaded (it registers `window.DEMO_INTERPRETATION`); delete that file
+or its `<script>` tag and the app reverts to live file-loading + live interpretation with
+nothing else to undo. When it is present: (1) whatever file the user picks, `loadFile` opens the
+ONE bundled workbook (`MedicalPlanningProgram_ComputationalDesignTeam.xlsx`) via
+`loadDemoWorkbook` and a `#demo-modal` notice names the file that was actually opened — the pane
+must never claim to show a document it isn't showing; (2) `submitBlocks` replays the baked
+Stage-B answer (`interpretFromDemoCache`) instead of POSTing `/api/interpret`, walking the same
+progress bar (`replayDemoProgress`).
+**Only the LLM round-trip is faked.** The cached answers are real ones captured from the real
+model by `node tools/build-demo-cache.mjs` (one call per sheet, through the app's own proxy), and
+Stage B answers only in **references** — column letters and 1-based rids, both absolute to the
+sheet, never relative to the selection. So Stage C still runs in full: it validates every
+reference against the live selection and lifts every value out of the real cell by coordinate,
+and the invention contract holds exactly as in the live app. Because references are absolute, a
+whole-sheet cached answer serves *any* hand-drawn selection — `sliceDemoResult` narrows it to the
+selected rids/columns (dropping groups that keep no rows, so an unselected section never renders
+as an empty table or shows up in the `suppressed` footnote). A selection with no schedule rows
+reports a message rather than an empty block. Opening a saved `.eipx.json` project still works
+normally in demo mode — that path never calls `loadFile`. Re-run the builder only if the demo
+workbook, the system prompt, or the tool schema changes.
+
+**Stage A skips valueless cells.** Reading with `cellStyles: true` materializes a stub cell
+(`t:'z'`, no `v`/`w`) for every merely *formatted* cell, and a formatted-but-empty region can be
+thousands of them — one sheet in the demo workbook is 30,690 stubs around 416 real cells. So
+`buildSelectionPayload` drops any cell whose value `isBlankValue`. Stage C treats an absent cell
+and a blank cell identically (`isMissingCell`), so this changes only what the model sees: without
+it a whole-sheet interpret on the widest sheets overflows the context window outright, and the
+noise measurably degrades grouping on the ones that do fit.
+
 ## Conventions
 - **Tech Stack:** Vanilla frontend (HTML/JS) in `index.html`. The LLM call goes through a tiny
   local proxy (`vite.config.js`, a Vite dev-server middleware) that holds `ANTHROPIC_API_KEY`

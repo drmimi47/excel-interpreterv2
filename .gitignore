@@ -4,3 +4,4 @@ package-lock.json
 *.png
 .env
 .env.local
+tools/.cache/
