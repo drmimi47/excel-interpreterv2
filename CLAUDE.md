@@ -296,10 +296,12 @@ noise measurably degrades grouping on the ones that do fit.
 ## Conventions
 - **Tech Stack:** Vanilla frontend (HTML/JS) in `index.html`. The LLM call goes through a tiny
   local proxy (`vite.config.js`, a Vite dev-server middleware) that holds `ANTHROPIC_API_KEY`
-  server-side — so the app must be served via **`npm run dev`** (not opened as a bare file) for
-  interpretation to work. Copy `.env.example` → `.env` and add your key. Model:
-  `claude-haiku-4-5-20251001` (fast tier — interpretation is structured reference selection, not
-  deep reasoning; Stage C's coordinate value-lifting guards accuracy regardless of model).
+  server-side. The app must be served via **`npm run dev`** (not opened as a bare file). As
+  shipped there is **no key and none is needed** — see *Demo mode* above. To run live
+  interpretation instead, create a `.env` holding `ANTHROPIC_API_KEY=<key>` and remove
+  `demo-interpretation.js` (or its `<script>` tag). Model: `claude-haiku-4-5-20251001` (fast tier
+  — interpretation is structured reference selection, not deep reasoning; Stage C's coordinate
+  value-lifting guards accuracy regardless of model).
 - **Design Language:** Mimic native Excel closely:
   - Green accent: `#217346`
   - Font: Calibri

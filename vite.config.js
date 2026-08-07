@@ -359,7 +359,9 @@ function interpretPlugin(env) {
         }
         if (!apiKey) {
           sendJson(res, 500, {
-            error: 'ANTHROPIC_API_KEY is not set. Copy .env.example to .env and add your key.',
+            error: 'ANTHROPIC_API_KEY is not set. The demo build does not need one — it replays a ' +
+                   'saved interpretation. To run live interpretation, create a .env holding ' +
+                   'ANTHROPIC_API_KEY=<key> and remove demo-interpretation.js.',
           });
           return;
         }
